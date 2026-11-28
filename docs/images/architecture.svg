@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 470" width="1040" height="470" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">How Gittonomi works</title>
+  <desc id="d">Git clients and browsers use an unmodified Gitea. Gitea's Git hooks call the archiver, which admits each push, fetches it, seals it into signed Git-bundle segments and writes them to an Autonomi network (a local devnet or mainnet), paid from the operator's own wallet. Every repository can be restored from Autonomi alone. The archive UI in the browser verifies everything it reads and shares verified pieces with other browsers over WebRTC.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .card { fill: #f6f8fa; stroke: #d0d7de; }
+    .inner { fill: #ffffff; stroke: #d0d7de; }
+    .title { fill: #1f2328; font-size: 16px; font-weight: 600; }
+    .sub { fill: #59636e; font-size: 12px; }
+    .body { fill: #1f2328; font-size: 13px; }
+    .label { fill: #59636e; font-size: 12px; }
+    .line { stroke: #59636e; stroke-width: 1.6; fill: none; }
+    .dash { stroke-dasharray: 6 5; }
+    .head { fill: #59636e; }
+    .card.gitea { stroke: #609926; }
+    .gitea-bar { fill: #609926; }
+    .card.arch { stroke: #0969da; }
+    .arch-bar { fill: #0969da; }
+    .net { fill: #fbefff; stroke: #8250df; }
+    .net-top { fill: #f3e2ff; stroke: #8250df; }
+    .restore { stroke: #8250df; }
+    .restore-head { fill: #8250df; }
+    .restore-label { fill: #8250df; font-size: 12px; font-weight: 600; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; }
+      .card { fill: #161b22; stroke: #30363d; }
+      .inner { fill: #0d1117; stroke: #30363d; }
+      .title, .body { fill: #e6edf3; }
+      .sub, .label { fill: #9198a1; }
+      .line { stroke: #9198a1; }
+      .head { fill: #9198a1; }
+      .card.gitea { stroke: #6cc644; }
+      .card.arch { stroke: #4493f8; }
+      .arch-bar { fill: #4493f8; }
+      .gitea-bar { fill: #6cc644; }
+      .net { fill: #1f1530; stroke: #ab7df8; }
+      .net-top { fill: #2a1d40; stroke: #ab7df8; }
+      .restore { stroke: #ab7df8; }
+      .restore-head, .restore-label { fill: #ab7df8; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path class="head" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <marker id="arrow-restore" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path class="restore-head" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1040" height="470" rx="12"/>
+
+  <!-- You -->
+  <rect class="card" x="16" y="40" width="170" height="270" rx="10"/>
+  <text class="title" x="32" y="68">You and your team</text>
+  <rect class="inner" x="32" y="96" width="138" height="72" rx="8"/>
+  <text class="title" x="46" y="124">git</text>
+  <text class="sub" x="46" y="146">push, clone, fetch</text>
+  <text class="sub" x="46" y="161">over HTTP or SSH</text>
+  <rect class="inner" x="32" y="196" width="138" height="72" rx="8"/>
+  <text class="title" x="46" y="224">Browser</text>
+  <text class="sub" x="46" y="246">Gitea's pages and</text>
+  <text class="sub" x="46" y="261">the archive UI</text>
+
+  <!-- Gitea -->
+  <rect class="card gitea" x="266" y="40" width="220" height="270" rx="10" stroke-width="1.6"/>
+  <rect class="gitea-bar" x="266" y="40" width="220" height="6" rx="3"/>
+  <text class="title" x="282" y="72">Gitea 28.4.0</text>
+  <text class="sub" x="282" y="90">pinned and unmodified</text>
+  <text class="body" x="282" y="122">accounts, organizations</text>
+  <text class="body" x="282" y="142">repositories, search</text>
+  <text class="body" x="282" y="162">issues, pull requests</text>
+  <text class="body" x="282" y="182">reviews, releases</text>
+  <text class="body" x="282" y="202">the web UI and its API</text>
+  <text class="sub" x="282" y="238">The forge you use every day.</text>
+  <text class="sub" x="282" y="254">Its Git hooks call the</text>
+  <text class="sub" x="282" y="270">archiver on every push.</text>
+
+  <!-- Archiver -->
+  <rect class="card arch" x="566" y="40" width="240" height="270" rx="10" stroke-width="1.6"/>
+  <rect class="arch-bar" x="566" y="40" width="240" height="6" rx="3"/>
+  <text class="title" x="582" y="72">Archiver</text>
+  <text class="sub" x="582" y="90">a small Rust sidecar</text>
+  <text class="body" x="582" y="122">admits a push only if it can</text>
+  <text class="body" x="582" y="140">store it within the budget,</text>
+  <text class="body" x="582" y="158">upload limits and wallet</text>
+  <text class="body" x="582" y="186">encrypts history into signed</text>
+  <text class="body" x="582" y="204">Git-bundle segments</text>
+  <text class="body" x="582" y="232">keeps every commit a</text>
+  <text class="body" x="582" y="250">force-push drops</text>
+  <text class="body" x="582" y="278">pays from the operator's</text>
+  <text class="body" x="582" y="296">own wallet, nobody else's</text>
+
+  <!-- Autonomi -->
+  <path class="net" stroke-width="1.6" d="M886,70 L886,286 A70,18 0 0 0 1026,286 L1026,70"/>
+  <ellipse class="net-top" stroke-width="1.6" cx="956" cy="70" rx="70" ry="18"/>
+  <text class="title" x="956" y="122" text-anchor="middle">Autonomi</text>
+  <text class="sub" x="956" y="140" text-anchor="middle">a local devnet</text>
+  <text class="sub" x="956" y="155" text-anchor="middle">or mainnet</text>
+  <text class="body" x="956" y="174" text-anchor="middle">sealed segments</text>
+  <text class="body" x="956" y="194" text-anchor="middle">manifests</text>
+  <text class="body" x="956" y="214" text-anchor="middle">recovery records</text>
+  <text class="body" x="956" y="234" text-anchor="middle">release files</text>
+
+  <!-- You to Gitea -->
+  <line class="line" x1="170" y1="132" x2="262" y2="132" marker-end="url(#arrow)"/>
+  <text class="label" x="226" y="122" text-anchor="middle">push</text>
+  <line class="line" x1="170" y1="232" x2="262" y2="232" marker-end="url(#arrow)"/>
+  <text class="label" x="226" y="222" text-anchor="middle">web</text>
+
+  <!-- Gitea and archiver -->
+  <line class="line" x1="486" y1="132" x2="562" y2="132" marker-end="url(#arrow)"/>
+  <text class="label" x="526" y="122" text-anchor="middle">Git hooks</text>
+  <line class="line" x1="562" y1="200" x2="490" y2="200" marker-end="url(#arrow)"/>
+  <text class="label" x="526" y="190" text-anchor="middle">fetch</text>
+
+  <!-- Archiver and Autonomi -->
+  <line class="line" x1="806" y1="132" x2="882" y2="132" marker-end="url(#arrow)"/>
+  <text class="label" x="846" y="122" text-anchor="middle">store</text>
+
+  <!-- Restore: from Autonomi alone, through the archiver, back into Gitea -->
+  <line class="line restore dash" x1="882" y1="232" x2="810" y2="232" marker-end="url(#arrow-restore)"/>
+  <text class="restore-label" x="846" y="222" text-anchor="middle">restore</text>
+  <line class="line restore dash" x1="562" y1="262" x2="490" y2="262" marker-end="url(#arrow-restore)"/>
+  <text class="restore-label" x="526" y="252" text-anchor="middle">rebuild</text>
+
+  <!-- Archiver and the archive UI -->
+  <line class="line" x1="686" y1="312" x2="686" y2="356" marker-end="url(#arrow)"/>
+  <text class="label" x="696" y="338">verified pieces</text>
+
+  <!-- Archive UI and peers -->
+  <rect class="card" x="566" y="360" width="240" height="94" rx="10"/>
+  <text class="title" x="582" y="388">Archive UI</text>
+  <text class="sub" x="582" y="408">runs in the browser, signed in with</text>
+  <text class="sub" x="582" y="424">Gitea; checks every signature and</text>
+  <text class="sub" x="582" y="440">hash of what it reads</text>
+  <rect class="card" x="886" y="360" width="140" height="94" rx="10"/>
+  <text class="title" x="900" y="388">Other browsers</text>
+  <text class="sub" x="900" y="408">exchange verified</text>
+  <text class="sub" x="900" y="424">pieces with each</text>
+  <text class="sub" x="900" y="440">other</text>
+  <line class="line dash" x1="810" y1="407" x2="882" y2="407" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="label" x="846" y="398" text-anchor="middle">WebRTC</text>
+  <path class="line" d="M101,268 L101,407 L562,407" marker-end="url(#arrow)"/>
+  <text class="label" x="376" y="398" text-anchor="middle">read and verify archives</text>
+</svg>

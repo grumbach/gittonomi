@@ -1,0 +1,11 @@
+# Pinned Gitea release (https://dl.gitea.com/gitea/<version>/), fetched and checked
+# by scripts/forge.sh. The SHA-256 values are the release's published .sha256 files;
+# the darwin-arm64 binary's GPG signature (Teabot <teabot@gitea.io>, key
+# 7C9E68152594688862D62AF62D9AE806EC1592E2) was verified when the pin was taken.
+# To move the pin: update every line from the new release's .sha256 files, verify
+# the signature of the binary for your platform, and run the Gitea suite.
+version 28.4.0
+sha256 darwin-arm64 6c098261255badcfd2ae4c532ae5e388b475d80af728788474bf8270335a6d32
+sha256 darwin-amd64 c9538783c9df22d3527ba53ce2a14646fe9cd9dfa579829c51a9cf147c1f03fd
+sha256 linux-amd64 154e775bd6bb589fc14cd93a689d8fbc64090aaa3ec537f0e3af298b13c6d386
+sha256 linux-arm64 5f8aad6a9fdb115170afc6691cb7dcb5f492dea82c5224385622cff093f66dbb

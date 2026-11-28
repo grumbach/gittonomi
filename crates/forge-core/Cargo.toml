@@ -1,0 +1,24 @@
+[package]
+name = "forge-core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Gittonomi's pure archive model: manifests, envelopes, sealing, tickets, hook request signatures, pieces"
+
+[dependencies]
+base64 = "0.22"
+chacha20poly1305 = "0.10.1"
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+hex.workspace = true
+hmac = "0.12"
+rand = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+thiserror = "2"
+
+[lints]
+workspace = true

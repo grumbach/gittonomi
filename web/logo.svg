@@ -1,0 +1,8 @@
+<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- Gittonomi: a branch (white) on a rounded blue square. -->
+<rect width="32" height="32" rx="8" fill="#2F81F7"/>
+<path d="M11 8V24M21 10C21 16 11 14 11 20" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+<circle cx="11" cy="8" r="3" fill="#FFFFFF"/>
+<circle cx="11" cy="24" r="3" fill="#FFFFFF"/>
+<circle cx="21" cy="10" r="3" fill="#FFFFFF"/>
+</svg>

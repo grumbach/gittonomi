@@ -1,0 +1,34 @@
+[package]
+name = "forge-server"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The archiver service, the Git hook programs Gitea runs, and the forge-cli tool"
+
+[dependencies]
+forge-core = { path = "../forge-core" }
+forge-archive = { path = "../forge-archive" }
+forge-archiver = { path = "../forge-archiver" }
+forge-autonomi = { path = "../forge-autonomi" }
+axum = { version = "0.8.9", features = ["ws"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+sha2.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+base64 = "0.22"
+subtle = "2.6"
+rand = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"
+# HTTP/1.1-only connections (net::serve_http1): no h2c, whose flow control
+# could stall a response without a blocked socket write.
+hyper = { version = "1.12.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
+
+[lints]
+workspace = true

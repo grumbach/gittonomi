@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/forge-core", "crates/forge-archive", "crates/forge-autonomi", "crates/forge-archiver", "crates/forge-server"]
+
+[workspace.package]
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/grumbach/gittonomi"
+
+[workspace.dependencies]
+ant-core = { version = "=0.15.0", default-features = false }
+tokio = { version = "1", features = ["full"] }
+bytes = "1"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: decimal literals parse to the same doubles as JavaScript's
+# JSON.parse (shared policy vectors).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+uninlined_format_args = "deny"
+
+[profile.dev]
+debug = 0

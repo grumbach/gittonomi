@@ -1,0 +1,38 @@
+# Build output
+/target/
+
+# Local state: instances, downloaded tools, test runs, evidence.
+# Nothing under these is ever committed (secrets and wallets live there).
+/.local/
+/.poc/
+
+# JavaScript tooling
+node_modules/
+
+# Secrets that must never be committed, wherever they appear
+*.key
+*.pem
+*.p12
+*.env
+.env
+.env.*
+payment-key.bin
+archive-key.hex
+recovery-root.key
+admin-password
+debug-token
+hook-secret
+oauth-client.json
+operator-token
+push-token
+service-token
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Logs
+*.log
