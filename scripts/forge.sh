@@ -978,9 +978,15 @@ cmd_status() {
   if [ "$AF_NETWORK" = mainnet ]; then
     echo "autonomi  MAINNET  Autonomi's public network, real tokens (floors: $AF_SPEND_MIN_TOKENS_ATTO atto, $AF_SPEND_MIN_GAS_WEI wei)"
     if [ -e "$AF_HOME/archiver/spending-halted" ]; then
-      echo "          SPENDING HALTED: $(cat "$AF_HOME/archiver/spending-halted" 2>/dev/null || true)"
-      echo "          (look at what happened, then remove $AF_HOME/archiver/spending-halted to let it pay again)"
-      ok=1
+      # The marker is also every healthy payment's crash guard until its
+      # result is recorded: a running archiver's health says which it is.
+      if [ -n "$health" ] && ! printf '%s' "$health" | grep -q 'spending is halted'; then
+        echo "          a payment is under way (its marker $AF_HOME/archiver/spending-halted stays until what it stored is recorded)"
+      else
+        echo "          SPENDING HALTED: $(cat "$AF_HOME/archiver/spending-halted" 2>/dev/null || true)"
+        echo "          (look at what happened, then remove $AF_HOME/archiver/spending-halted to let it pay again)"
+        ok=1
+      fi
     fi
   elif devnet_running; then
     echo "autonomi  RUNNING  local devnet ($AF_DEVNET_NODES nodes)"

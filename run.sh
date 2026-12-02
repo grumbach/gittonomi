@@ -76,6 +76,19 @@ keep_key() {
   fi
   mkdir -p "$KEY_DIR"
   chmod 700 "$KEY_DIR"
+  # Where it goes, checked before a byte of it is written: a real folder of
+  # yours, outside every Git work tree, this checkout and synced folders
+  # (the full checks run again before every start).
+  [ ! -L "$KEY_DIR" ] || die "$KEY_DIR is a symbolic link: make it a folder of its own; the key was not written"
+  local where
+  where=$(cd "$KEY_DIR" && pwd -P) || die "cannot open $KEY_DIR; the key was not written"
+  [ "$(ls -ldn "$where" | sed 's/  */ /g' | cut -d' ' -f3)" = "$(id -u)" ] || die "$KEY_DIR is not yours; the key was not written"
+  ! git -C "$where" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || die "$KEY_DIR is inside a Git work tree, where it could be committed; the key was not written"
+  case "$where/" in
+    "$ROOT"/*|"$HOME/Library/Mobile Documents/"*|"$HOME/Library/CloudStorage/"*|"$HOME/Dropbox/"*|"$HOME/Google Drive/"*|"$HOME/OneDrive"*|/Volumes/*)
+      die "$KEY_DIR is in this checkout or a synced or removable folder; the key was not written" ;;
+  esac
   ( set -o noclobber; printf '%s\n' "$key" > "$KEY_FILE" ) || die "cannot write $KEY_FILE"
   chmod 600 "$KEY_FILE"
   say "Your wallet's key is kept in $KEY_FILE (readable by you alone); the forge pays from it."
@@ -174,6 +187,10 @@ need cc "a C compiler (the Xcode Command Line Tools on macOS: xcode-select --ins
 export AF_HOME
 if [ "$MODE" = local ]; then
   AF_HOME=$LOCAL_HOME
+  # The local test network, whatever this shell holds: nothing of a mainnet
+  # setting (a wallet, floors) reaches it.
+  export AF_NETWORK=devnet
+  unset AF_WALLET_KEY_FILE AF_WALLET_ADDRESS AF_SPEND_MIN_TOKENS_ATTO AF_SPEND_MIN_GAS_WEI
   START=(start --new-network-if-needed)
   WHERE="a local Autonomi test network (test tokens)"
 else

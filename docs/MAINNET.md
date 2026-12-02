@@ -28,7 +28,7 @@ clear, for anyone with their address. What is stored there stays there.
    `SECRET_KEY=...` line, without the key reaching your shell's history:
 
    ```bash
-   (set -a; . /path/to/secret_key.env; ./run.sh --mainnet)
+   (set +xv; set -a; . /path/to/secret_key.env; ./run.sh --mainnet)
    ```
 
    It keeps the key in `~/.gittonomi/mainnet-wallet.key` (outside the checkout, mode
@@ -173,10 +173,12 @@ it again. With a backup of Gitea's database too, a whole instance can be rebuilt
 
 ## If spending halts
 
-`./run.sh status` shows `SPENDING HALTED` and why. Look at the archiver's log
-(`.local/forge-mainnet/logs/archiver.log`) and at the wallet's transactions on
-Arbitrum One. Remove `.local/forge-mainnet/archiver/spending-halted` only when you
-understand what happened; the next start then pays again. Do not add funds to the
+`./run.sh status` shows `SPENDING HALTED` and why (a payment merely under way shows as
+such instead). Look at the archiver's log (`.local/forge-mainnet/logs/archiver.log`)
+and at the wallet's transactions on Arbitrum One. Once you understand what happened:
+stop the instance (`./run.sh stop --mainnet`: a running archiver keeps its own halt
+until it restarts), move `.local/forge-mainnet/archiver/spending-halted` to the Trash,
+and start it again (`./run.sh --mainnet`); it then pays again. Do not add funds to the
 wallet while the archiver runs: a deposit can hide part of what a write cost, and a
 deposit between writes is there to be spent.
 
