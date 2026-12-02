@@ -192,6 +192,7 @@ opens a new signed-in browser.
 | Document | What is in it |
 |---|---|
 | [docs/GUIDE.md](docs/GUIDE.md) | everything it does, using it with Git, importing from GitHub, limitations |
+| [docs/DEMO.md](docs/DEMO.md) | a 15-minute demo, rehearsed by itself on the local test network, then live on mainnet |
 | [docs/MAINNET.md](docs/MAINNET.md) | the mainnet mode: your key, what protects your funds, recovering from zero |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | running an instance: backups, restores, upgrades, troubleshooting |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, data flows, archive format, storage boundary, keys |

@@ -58,6 +58,7 @@ On Linux, Chromium also needs its system libraries:
     instance, restores it, and runs the Gitea suites;
   - `restore-proof.mjs`: `forge.sh restore` and `prove-restore`;
   - `mainnet-recover.sh`: recovery from mainnet with the recovery root and cards;
+  - `demo.sh`: the demo's steps ([DEMO.md](DEMO.md)), and `demo.sh rehearse`;
   - `signin.mjs`, `git-credential.sh`: `./run.sh`'s browser sign-in and Git
     credentials;
   - `testnet-start.sh`, `testnet-stop.sh`, `testnet-health.sh`, `testnet-ctl.sh`: a
@@ -79,6 +80,7 @@ On Linux, Chromium also needs its system libraries:
 | `node tests/e2e/gitea/forge-e2e.mjs` | about 6 minutes | Foundry, the OpenSSH client (`ssh`, `ssh-keygen`), the network once (to fetch Gitea) |
 | `node tests/e2e/gitea/archive-e2e.mjs` | about 8 minutes | as above, plus Chromium |
 | `node tests/e2e/gitea/webrtc-e2e.mjs` | about a minute | as above, plus Chromium |
+| `scripts/demo.sh rehearse` | about 2 minutes | as above; runs `./run.sh --local` in this checkout (none set up yet), so not part of `forge.sh test` |
 | `scripts/forge.sh test` | the three suites above | as above |
 
 - **The Gitea suites** each start their own instance in `.local/test-runs/` on free
