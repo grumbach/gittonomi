@@ -500,6 +500,36 @@ async fn the_sponsors_wallet_is_shared_and_needs_gas() {
     assert!(!no_gas.ok, "a sponsor without gas cannot pay");
 }
 
+/// A wallet that reads as empty because the store is paying for another
+/// write is not one to fund: the refusal says to push again. An empty wallet
+/// still says to fund it.
+#[tokio::test]
+async fn a_wallet_busy_paying_is_not_called_empty() {
+    let rig = rig("pp40", 100 * UNIT);
+    archive(&rig).await;
+    rig.store.with(|s| s.sponsor = Some(Balances::default()));
+    let empty = ask(&rig, 70, "alice", false, SMALL).await;
+    assert!(!empty.ok, "an empty wallet pays nothing");
+    assert!(
+        empty.reason.contains("the forge's wallet cannot pay"),
+        "{}",
+        empty.reason
+    );
+    rig.store.paying.store(true, Ordering::SeqCst);
+    let busy = ask(&rig, 70, "alice", false, SMALL).await;
+    assert!(
+        !busy.ok,
+        "nothing is admitted while the wallet cannot be read"
+    );
+    assert!(
+        busy.reason.contains("push again in a minute"),
+        "{}",
+        busy.reason
+    );
+    assert!(!busy.reason.contains("fund"), "{}", busy.reason);
+    rig.store.paying.store(false, Ordering::SeqCst);
+}
+
 /// A write whose cost could not be measured (the balances could
 /// not be read after it) is recorded at its estimate, marked unmeasured, and
 /// counted: never as free.

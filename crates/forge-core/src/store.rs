@@ -184,6 +184,13 @@ pub trait ImmutableStore: Send + Sync {
         None
     }
 
+    /// Whether a paid write of this store is under way now (until it is
+    /// recorded, its balances read as nothing to spend), read locally with
+    /// no network call. Default: `false`.
+    fn payment_under_way(&self) -> bool {
+        false
+    }
+
     /// Why this store pays nothing now, if it guards its spending and says
     /// so (a halt, a floor or a ceiling reached). Default: `None`.
     fn spend_refusal(&self) -> impl Future<Output = Option<String>> + Send {

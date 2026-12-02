@@ -1181,6 +1181,10 @@ impl ImmutableStore for AutonomiStore {
         }
     }
 
+    fn payment_under_way(&self) -> bool {
+        self.spend.is_some() && self.marker.load(Ordering::SeqCst) == IN_FLIGHT
+    }
+
     async fn spend_refusal(&self) -> Option<String> {
         let guard = self.spend.as_ref()?;
         if let Some(why) = guard.halted() {

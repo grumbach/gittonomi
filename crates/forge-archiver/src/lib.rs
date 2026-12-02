@@ -48,7 +48,7 @@ use forge_core::private::{
     derived_nonce, new_seal_nonce, open_private, open_record, seal_private_with_nonce, seal_record,
     PrivateKey, RecoveryRoot, SEAL_NONCE_LEN,
 };
-use forge_core::store::{ImmutableStore, Paid, PaidError, StoreError};
+use forge_core::store::{Balances, ImmutableStore, Paid, PaidError, StoreError};
 use forge_core::ticket::{TicketClaims, TicketError};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
@@ -62,9 +62,9 @@ use crate::db::{
 use crate::forge_api::{valid_uuid, ForgeApi, ForgeError, ReleaseAsset, RepoInfo};
 use crate::payments::{
     archive_bound, archive_full, chunks_paid, decide, gas_estimate, history_capacity,
-    interim_bound, manifest_growth, over_push_limits, pack_bound, record_bytes, Decision, Means,
-    Observed, PaidBy, PaymentRow, PushLimits, PushNeeds, Work, MANIFEST_MARGIN_BYTES,
-    MAX_ARTIFACTS, MAX_SEGMENTS_LISTED, MIN_GAS_WEI, RECORD_NAME_BYTES,
+    interim_bound, manifest_growth, over_limits, over_push_limits, pack_bound, record_bytes,
+    Decision, Means, Observed, PaidBy, PaymentRow, PushLimits, PushNeeds, Work,
+    MANIFEST_MARGIN_BYTES, MAX_ARTIFACTS, MAX_SEGMENTS_LISTED, MIN_GAS_WEI, RECORD_NAME_BYTES,
 };
 use crate::policy::ArchivePolicy;
 use crate::public_zip::{
@@ -5144,6 +5144,20 @@ where
             Ok(x) => x,
             Err(e) => return refuse(format!("the archiver cannot read {owner}'s budget: {e}")),
         };
+        // A wallet the spend guard reads as empty (spending halted, or a
+        // payment under way) is not one to fund: a refusal for its sake says
+        // which, read now, before the decision.
+        let unreadable = if balances == Balances::default() {
+            if self.inner.store.spending_halt().is_some() {
+                Some("the archiver pays nothing now: spending is halted (./run.sh status says why; funding the wallet does not lift it)")
+            } else if self.inner.store.payment_under_way() {
+                Some("the archiver is paying for another write, so its wallet reads as busy: push again in a minute")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let means = Means {
             remaining_atto: budget
                 .saturating_sub(spent.storage_atto)
@@ -5162,7 +5176,13 @@ where
             refs_after: needs.refs_after.saturating_add(held.refs),
             ..needs
         };
+        let checked_first = over_limits(counted, work).is_none() && full.is_none();
         let mut decision = decide(owner, counted, full, means, observed, work, pusher == owner);
+        if let Some(why) = unreadable {
+            if !decision.ok && checked_first {
+                decision.reason = why.to_string();
+            }
+        }
         // The owner's upload limits: the most one push may be estimated to
         // cost (a very large push, or prices spiking, is refused).
         if decision.ok {

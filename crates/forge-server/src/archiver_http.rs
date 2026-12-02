@@ -968,7 +968,7 @@ async fn health(State(svc): State<Shared>) -> Response {
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut oldest_unarchived, mut pointer_behind, mut sealed, mut artifacts) =
         (0u64, 0u64, 0u64, 0u64);
-    let mut records_behind = 0u64;
+    let (mut records_behind, mut pointers_pending) = (0u64, 0u64);
     for aid in &ids {
         let Ok(st) = svc.archiver.archive_state(aid) else {
             continue;
@@ -997,6 +997,7 @@ async fn health(State(svc): State<Shared>) -> Response {
             st.visibility.as_deref() == Some("public") || svc.archiver.publishes_sealed_pointers();
         if publishes && st.head_version > 0 {
             if let Some(since) = st.pointer_pending_since {
+                pointers_pending += 1;
                 pointer_behind = pointer_behind.max(now.saturating_sub(since));
             }
         }
@@ -1080,6 +1081,7 @@ async fn health(State(svc): State<Shared>) -> Response {
         "archives": { "total": ids.len(), "active": active, "frozen": frozen, "tombstoned": tombstoned, "sealed": sealed, "with_error": errors, "archiving": dirty },
         "oldest_unarchived_push_secs": oldest_unarchived,
         "pointer_lag_secs": pointer_behind,
+        "pointers_pending": pointers_pending,
         "release_attachments": artifacts,
         "attachments_unlisted_secs": records_behind,
         "attachments_failing": failing.len(),

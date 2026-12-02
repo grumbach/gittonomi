@@ -89,6 +89,7 @@ counts only, never repository names:
   an error, archiving.
 - **`oldest_unarchived_push_secs`:** the durability lag.
 - **`pointer_lag_secs`:** how far recovery lags the archive.
+- **`pointers_pending`:** how many archives' recovery Pointers are not yet at their head (0: recovery sees every stored version).
 - **`release_attachments`:** how many are stored.
 - **`status`:** `ok`, or `degraded` with `problems`: an archive with an error or
   frozen, a push waiting over 10 minutes, a recovery Pointer over 10 minutes behind,

@@ -77,7 +77,7 @@ curl -s -H "Authorization: token $TOKEN" "$ARCH/api/repos/alice/demo/wait?after=
 | `GET /api/agent` | a machine-readable summary of this read API |
 | `GET /api/archives` | the archived repositories the caller may read |
 | `GET /api/repos` | every repository the caller may read in Gitea, with its archive state (`version` 0: nothing archived yet). It reads Gitea's search 50 at a time, up to 10,000; `X-Repos-Complete: false` means it stopped there |
-| `GET /api/health` | anyone: counts only (archives by state, sealed, with errors, archiving), `oldest_unarchived_push_secs`, `pointer_lag_secs`, release attachment counts, `public_zips_failing` (archives whose public zip upload keeps failing), the worker, the Autonomi client's counters, and `status` `ok` or `degraded` with `problems` |
+| `GET /api/health` | anyone: counts only (archives by state, sealed, with errors, archiving), `oldest_unarchived_push_secs`, `pointer_lag_secs`, `pointers_pending` (archives whose recovery Pointer is not yet at their head), release attachment counts, `public_zips_failing` (archives whose public zip upload keeps failing), the worker, the Autonomi client's counters, and `status` `ok` or `degraded` with `problems` |
 
 Every path below is under `/api/repos/{owner}/{repo}`.
 

@@ -7,7 +7,7 @@ pub mod retention;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use forge_archive::git::Git;
@@ -71,6 +71,9 @@ pub struct FakeStore {
     pub unrecorded: Arc<AtomicUsize>,
     pub most_unrecorded: Arc<AtomicUsize>,
     pub unrecorded_halts: Arc<AtomicUsize>,
+    /// A paid write of the store's own is under way (its balances read as
+    /// nothing to spend meanwhile).
+    pub paying: Arc<AtomicBool>,
 }
 
 impl FakeStore {
@@ -228,6 +231,9 @@ impl ImmutableStore for FakeStore {
             tokens_atto: u128::MAX,
             gas_wei: u128::MAX,
         }))
+    }
+    fn payment_under_way(&self) -> bool {
+        self.paying.load(Ordering::SeqCst)
     }
     fn payments_recorded(&self) {
         self.unrecorded.store(0, Ordering::SeqCst);
