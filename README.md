@@ -32,7 +32,8 @@ every repository can be rebuilt from that network alone.
 > - **Your instance, your data.** Anyone can host their own instance by running
 >   this code. Whoever runs it owns everything in it: the repositories, the keys and
 >   the wallet stay on their machine, and every repository is encrypted before it
->   is stored on the network.
+>   is stored on the network (unless you publish a public repository's files as a
+>   public zip, which anyone can then download).
 
 ## Why
 
@@ -46,12 +47,15 @@ as a disposable copy, and Autonomi as the record that lasts:
   behind. The archive tab shows when a push is archived.
 - **Encrypted before it leaves.** Each repository's history is sealed
   (XChaCha20-Poly1305) before upload, public or private. The network only holds
-  encrypted bytes.
+  encrypted bytes, unless you publish a public repository's files (below).
 - **Rebuilt from the network alone.** With the operator's recovery root and
   recovery cards, every repository and release file comes back from Autonomi,
   checked byte for byte.
 - **Checked in your browser.** The archive view checks every signature and hash
   itself, and browsers share verified pieces with each other over WebRTC.
+- **A one-click public download.** For a public repository, **Publish a zip**
+  stores its files as one public zip on Autonomi. Anyone can then download it by
+  address, for example at [try.autonomi.com](https://try.autonomi.com/).
 - **Still just Git.** You clone, push, review and release as you always have.
 
 The local test network shows how this works rather than protecting you from

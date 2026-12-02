@@ -80,6 +80,19 @@ pub enum ForgeError {
     Other(String),
 }
 
+/// A repository's default branch as anyone reads it ([`ForgeApi::public_head`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicHead {
+    /// The repository's id, as anonymous readers see it.
+    pub id: u64,
+    /// Its full name (`owner/name`), as anonymous readers see it.
+    pub full_name: String,
+    /// The default branch's name.
+    pub branch: String,
+    /// The commit it points at (`None`: no such branch, an empty repository).
+    pub tip: Option<String>,
+}
+
 /// What the archiver needs from a forge.
 pub trait ForgeApi: Send + Sync {
     /// Identifier of this forge instance (part of every archive id).
@@ -97,6 +110,14 @@ pub trait ForgeApi: Send + Sync {
         caller_token: &str,
         full_name: &str,
     ) -> impl Future<Output = Result<Permission, ForgeError>> + Send;
+    /// The repository's default branch and the commit it points at, as
+    /// anyone reads them from the forge now, signed in or not (`None`:
+    /// anonymous readers cannot read the repository: it is private, or
+    /// hidden through its owner). A public zip only ever holds this commit.
+    fn public_head(
+        &self,
+        info: &RepoInfo,
+    ) -> impl Future<Output = Result<Option<PublicHead>, ForgeError>> + Send;
     /// Whether the forge says this repository's Git working copy is missing (it
     /// answers 503 for that, as it does when merely busy; this tells them apart).
     fn working_copy_missing(&self, _info: &RepoInfo) -> impl Future<Output = bool> + Send {

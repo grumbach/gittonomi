@@ -6,8 +6,10 @@ instead, paying with **real tokens from your own wallet**. This is experimental:
 read this page before you put any money in.
 
 On mainnet, every archive is still sealed (encrypted) before it is stored: the
-network holds only encrypted bytes, and only your recovery root opens them. What is
-stored there stays there.
+network holds only encrypted bytes of it, and only your recovery root opens them. The
+one exception is a public repository's files that someone publishes as a public zip
+(the Archive tab's **Publish a zip**, or its automatic switch): those are stored in
+clear, for anyone with their address. What is stored there stays there.
 
 ## Start it
 
@@ -124,7 +126,9 @@ a push is expected to cost, and the wallet bounds what it can cost.
   say; beyond them, the wallet's balance bounds what is spent.
 - **Permanence.** What is stored on mainnet stays there. It is sealed, so it cannot
   be read without your recovery root, but it cannot be deleted either. Every push is
-  archived, with every branch and tag.
+  archived, with every branch and tag. A public zip (the Archive tab's **Publish a
+  zip**, public repositories only) is the exception: anyone with its address can
+  download it, at `https://try.autonomi.com/#ADDRESS`, for good.
 - **The key in memory.** The archiver holds the key while it runs. Core dumps are
   off for every process that reads it (on Linux the process is also made not
   dumpable).
@@ -200,4 +204,6 @@ The Rust tools underneath are free to run on their own:
 
 - `forge-cli wallet --mainnet --wallet-key-file F`: the wallet's address and balances;
 - `forge-cli quote --mainnet --file F`: live quotes for storing a file;
-- `forge-cli recover --mainnet --card C --recovery-key R --dest D`: one archive back.
+- `forge-cli recover --mainnet --card C --recovery-key R --dest D`: one archive back;
+- `forge-cli download --mainnet --address A --out F`: a public file, such as a public
+  zip, by its address.

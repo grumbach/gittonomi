@@ -411,10 +411,10 @@ async function fetchEnvelope(owner, name, version) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-/** GET a JSON endpoint of the archiver: { ok, status, data, error } (never throws). */
+/** GET a JSON endpoint of the archiver: { ok, status, data, error } (never throws; an answer that takes over 20 s counts as a failed read). */
 async function getJson(path) {
   try {
-    const res = await api(path);
+    const res = await api(path, { signal: AbortSignal.timeout(20_000) });
     if (res.ok) return { ok: true, status: res.status, data: await res.json(), error: null };
     return { ok: false, status: res.status, data: null, error: (await errorText(res)) || `HTTP ${res.status}` };
   } catch (e) {
@@ -1163,6 +1163,10 @@ const ctx = {
   refreshArchives,
   repoStatus,
   storage,
+  /** Ask for a public zip of owner/name's archived files (resolves to the archiver's answer). */
+  publishZip: (owner, name, version) => settingsCall(`${repoPath(owner, name)}/public-zip`, 'POST', version ? { version } : undefined),
+  /** Turn automatic public zips of owner/name on or off (repository admins). */
+  publishZipAuto: (owner, name, enabled) => settingsCall(`${repoPath(owner, name)}/public-zip/auto`, 'POST', { enabled }),
   xfer: (aid) => state.xfer.get(aid) || null,
   archives,
   archivesError: null,

@@ -1,8 +1,12 @@
-//! `forge-cli recover|quote|wallet|fixture|inventory|restore-local`.
+//! `forge-cli recover|download|quote|wallet|fixture|inventory|restore-local`.
 //!
 //! - `recover --card F --dest DIR [--min-version N] [--version N] [--devnet-state-dir DIR | --mainnet] [--timeout-secs S]`:
 //!   read-only DB-loss recovery from the recovery card, from the local devnet
 //!   or (`--mainnet`) Autonomi mainnet. Reading pays nothing.
+//! - `download --address HEX --out F [--devnet-state-dir DIR | --mainnet]`: a
+//!   public file (such as a repository's public zip) by its address, from the
+//!   local devnet or mainnet, written to F; prints its size and SHA-256.
+//!   Reading pays nothing.
 //! - `quote --file F (--devnet-state-dir DIR | --mainnet)`: what storing the
 //!   file would cost, from live quotes. Nothing is paid.
 //! - `wallet (--devnet-state-dir DIR | --mainnet --wallet-key-file F)`: the
@@ -15,6 +19,8 @@
 #![recursion_limit = "512"]
 
 use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,6 +41,7 @@ use forge_core::digest::Digest;
 use forge_core::envelope::open_manifest;
 use forge_core::keys::ArchivePublicKey;
 use forge_core::private::RecoveryRoot;
+use forge_core::store::ImmutableStore;
 use forge_server::args::Args;
 use serde_json::json;
 
@@ -45,6 +52,8 @@ const USAGE: &str = "usage:
                     (a sealed archive's card needs --recovery-key, the operator's recovery root;
                      --artifacts-dir writes its release attachments there, by UUID, with index.json;
                      --artifacts-uuids only those (empty: index.json alone))
+  forge-cli download --address HEX --out FILE [--devnet-state-dir DIR | --mainnet] [--timeout-secs S]
+                     (a public file by its address, such as a public zip; nothing is paid)
   forge-cli quote --file FILE (--devnet-state-dir DIR | --mainnet) [--timeout-secs S]
                   (live quotes: what storing FILE would cost; nothing is paid)
   forge-cli wallet (--devnet-state-dir DIR | --mainnet --wallet-key-file FILE) [--timeout-secs S]
@@ -138,6 +147,33 @@ async fn recover(a: &Args) -> AnyResult<()> {
     };
     let counters = store.counters().snapshot();
     println!("{}", json!({ "report": report, "store": counters }));
+    Ok(())
+}
+
+/// `download`: a public file by its address, written to `--out` (refused if
+/// it exists); nothing is paid.
+async fn download(a: &Args) -> AnyResult<()> {
+    let address = Digest::parse(&a.req("address")?)?;
+    let out = PathBuf::from(a.req("out")?);
+    if out.exists() {
+        return Err(format!("{} exists: give a new file with --out", out.display()).into());
+    }
+    let store = if network_choice(a)? {
+        AutonomiStore::connect_mainnet_read_only(timeout(a, 600)?).await?
+    } else {
+        let peers = parse_local_peers(&std::fs::read_to_string(manifest_path(&devnet_dir(a)))?)?;
+        AutonomiStore::connect_read_only(&peers, timeout(a, 60)?).await?
+    };
+    let bytes = store.get_public(address).await?;
+    let sha256 = Digest::of(&bytes).to_hex();
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&out)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    println!(
+        "{}",
+        json!({ "address": address.to_hex(), "out": out.display().to_string(),
+                "bytes": bytes.len(), "sha256": sha256 })
+    );
     Ok(())
 }
 
@@ -257,6 +293,12 @@ fn main() {
                 .build()
                 .map_err(Into::into)
                 .and_then(|rt| rt.block_on(recover(&a))),
+            "download" => tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(8 * 1024 * 1024)
+                .build()
+                .map_err(Into::into)
+                .and_then(|rt| rt.block_on(download(&a))),
             "quote" => tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .thread_stack_size(8 * 1024 * 1024)

@@ -10,9 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use forge_archive::git::Git;
 use forge_archive::mirror::RemoteSource;
 use forge_archive::scratch::fresh_dir;
-use forge_archiver::forge_api::{ForgeApi, ForgeError, Permission, ReleaseAsset, RepoInfo};
+use forge_archiver::forge_api::{
+    ForgeApi, ForgeError, Permission, PublicHead, ReleaseAsset, RepoInfo,
+};
 use forge_archiver::{Archiver, ArchiverConfig};
 use forge_core::digest::Digest;
 use forge_core::keys::ArchiveKey;
@@ -246,7 +249,20 @@ pub struct FakeForgeInner {
     pub downloads: usize,
     /// Permanent account ids by current name (empty: the forge has none).
     pub ids: HashMap<String, u64>,
+    /// Lookups by id (`repo_by_id`) answered, per repository.
+    pub lookups: HashMap<u64, usize>,
+    /// `(id, n)`: the repository turns private as its `n`th lookup (counted
+    /// in `lookups`) is answered.
+    pub private_at_lookup: Option<(u64, usize)>,
+    /// Anonymous looks (`public_head`) answered.
+    pub head_looks: usize,
+    /// Called with the number of each anonymous look before it is answered:
+    /// a test changes the world there (`Err`: the forge fails that look).
+    pub on_head_look: Option<HeadHook>,
 }
+
+/// See [`FakeForgeInner::on_head_look`].
+pub type HeadHook = Arc<dyn Fn(usize, &mut RepoInfo) -> Result<(), ForgeError> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct FakeForge {
@@ -303,8 +319,51 @@ impl ForgeApi for FakeForge {
         .ok_or(ForgeError::NotFound)
     }
     async fn repo_by_id(&self, id: u64) -> Result<RepoInfo, ForgeError> {
-        self.with(|f| f.repos.get(&id).map(|(i, _)| i.clone()))
-            .ok_or(ForgeError::NotFound)
+        self.with(|f| {
+            let n = f.lookups.entry(id).or_default();
+            *n += 1;
+            let n = *n;
+            if f.private_at_lookup == Some((id, n)) {
+                if let Some((info, _)) = f.repos.get_mut(&id) {
+                    info.private = true;
+                }
+            }
+            f.repos.get(&id).map(|(i, _)| i.clone())
+        })
+        .ok_or(ForgeError::NotFound)
+    }
+    async fn public_head(&self, info: &RepoInfo) -> Result<Option<PublicHead>, ForgeError> {
+        let looked = self.with(|f| {
+            f.head_looks += 1;
+            let n = f.head_looks;
+            let hook = f.on_head_look.clone();
+            match (hook, f.repos.get_mut(&info.id)) {
+                (Some(h), Some((repo, _))) => h(n, repo),
+                _ => Ok(()),
+            }
+        });
+        looked?;
+        let Some((current, path)) = self.with(|f| f.repos.get(&info.id).cloned()) else {
+            return Ok(None);
+        };
+        if current.private {
+            return Ok(None);
+        }
+        let branch = current.default_branch.clone();
+        let tip = Git::new(&path)
+            .run_text(&[
+                "rev-parse",
+                "--verify",
+                "-q",
+                &format!("refs/heads/{branch}"),
+            ])
+            .ok();
+        Ok(Some(PublicHead {
+            id: current.id,
+            full_name: current.full_name,
+            branch,
+            tip,
+        }))
     }
     fn git_source(&self, info: &RepoInfo) -> Result<RemoteSource, ForgeError> {
         self.with(|f| {

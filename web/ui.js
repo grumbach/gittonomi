@@ -106,6 +106,10 @@ export function boundedItems(items, render, max = LIST_HTML_MAX) {
 
 /** How often the archive status is polled while a repository page is open. */
 const STATUS_MS = 3000;
+/** How often the storage details are read again while a public zip is being stored. */
+const ZIP_POLL_MS = 3000;
+/** The longest wait between two reads after a failed one, while a zip is being stored. */
+const ZIP_POLL_MAX_MS = 30_000;
 
 // A few icons this view needs beyond icons.js (same 16px line style).
 const EXTRA = {
@@ -784,7 +788,13 @@ function pollStatus() {
       // The Archive tab's storage panel repeats the archiver's error: refresh it
       // when the error appears, changes or clears.
       const errOf = (x) => (x?.ok ? x.data?.last_error ?? null : null);
-      if (r.view === 'archive' && errOf(prev) !== errOf(res)) loadStorage(r, { force: true });
+      // And when the repository is made public or private: what may be
+      // published (the public download) follows.
+      const visOf = (x) => (x?.ok ? x.data?.repository_visibility ?? null : null);
+      const visChanged = prev && visOf(prev) !== visOf(res);
+      if (r.view === 'archive' && (errOf(prev) !== errOf(res) || visChanged)) loadStorage(r, { force: true });
+      // On another tab: the storage details shown next are read afresh.
+      else if (visChanged && ui.storage?.key?.startsWith(`${key}#`)) ui.storage = null;
     }
     // While a generation is pending, follow it more closely (jobs take seconds).
     ui.statusTimer = setTimeout(pollStatus, pendingGen(res) && !res.data.last_error ? 1500 : STATUS_MS);
@@ -954,13 +964,16 @@ function accountView() {
     : 'The archiver retries it.';
   const statusNote = {
     failed: `The write failed after paying for some of its chunks; what it paid is counted. ${retry}`,
+    withdrawn: 'Not uploaded: just before it, the public zip was no longer wanted (the repository stopped being public, its default branch moved on, or its automatic zips were turned off). Nothing was paid.',
     interrupted: `The archiver stopped during this write; its cost was not measured (its estimate is counted). ${retry}`,
     started: 'Under way.',
   };
   const payRows = (d.payments || []).map((p) => {
     const st = p.status && p.status !== 'done' ? p.status : '';
     const est = p.measured === false;
-    return `<tr data-what="${e(p.what)}" data-archive="${e(p.archive_id)}" data-status="${e(p.status || 'done')}" data-measured="${est ? 'no' : 'yes'}"><td data-label="When">${e(new Date(num(p.at) * 1000).toLocaleString())}</td><td data-label="Repository">${e(p.full_name || shortHex(p.archive_id, 12, 4))}${p.version ? ` v${num(p.version)}` : ''}</td><td data-label="What">${e(p.what)}${st ? ` <span class="Label" title="${e(statusNote[st] || '')}">${e(st)}</span>` : ''}</td><td data-label="Bytes">${fmtSize(num(p.bytes))}</td><td data-label="Storage">${ant(p.storage_atto)}${est ? ' <span class="Label" title="The wallet could not be read after this write, or the archiver stopped during it: this is the estimate made when it started, counted against the budget, not a measurement">estimated</span>' : ''}${!st && !est && String(p.storage_atto) === '0' ? ' <span class="muted" title="Its chunks were already on the network: Autonomi stores existing content for free">(already stored)</span>' : ''}</td><td data-label="Gas">${eth(p.gas_wei)}</td></tr>`;
+    // Failed with no debit measured (which does not prove nothing was sent).
+    const unpaid = st === 'failed' && !est && String(p.storage_atto) === '0' && String(p.gas_wei) === '0';
+    return `<tr data-what="${e(p.what)}" data-archive="${e(p.archive_id)}" data-status="${e(p.status || 'done')}" data-measured="${est ? 'no' : 'yes'}"><td data-label="When">${e(new Date(num(p.at) * 1000).toLocaleString())}</td><td data-label="Repository">${e(p.full_name || shortHex(p.archive_id, 12, 4))}${p.version ? ` v${num(p.version)}` : ''}</td><td data-label="What">${e(p.what)}${st ? ` <span class="Label" title="${e(unpaid ? 'The write failed; no debit was measured for it. The archiver tries it again (if spending was halted meanwhile, only once the operator has checked the wallet and lifted the halt).' : statusNote[st] || '')}">${e(st)}</span>` : ''}</td><td data-label="Bytes">${fmtSize(num(p.bytes))}</td><td data-label="Storage">${ant(p.storage_atto)}${est ? ' <span class="Label" title="The wallet could not be read after this write, or the archiver stopped during it: this is the estimate made when it started, counted against the budget, not a measurement">estimated</span>' : ''}${!st && !est && String(p.storage_atto) === '0' ? ' <span class="muted" title="Its chunks were already on the network: Autonomi stores existing content for free">(already stored)</span>' : ''}</td><td data-label="Gas">${eth(p.gas_wei)}</td></tr>`;
   }).join('');
   return `<div class="settings" id="account-page" data-state="${st.error ? 'stale' : 'ok'}">${stale}${flash}
     <div class="Box"><div class="Box-header"><strong>${icon('shield')} Who pays for archiving</strong><span class="meta">kept by the archiver · ${e(d.login)}</span></div><div class="Box-body">
@@ -2243,9 +2256,9 @@ function commitView(r) {
 }
 
 /** An address (or hash) with its full value in the title and a copy button. */
-function addr(hex) {
+function addr(hex, copyId = '') {
   const h = String(hex || '');
-  return `<span class="addr"><span class="mono" title="${e(h)}">${e(shortHex(h))}</span><button class="icon-btn tiny" data-action="copy" data-text="${e(h)}" title="Copy">${icon('copy')}</button></span>`;
+  return `<span class="addr"><span class="mono" title="${e(h)}">${e(shortHex(h))}</span><button class="icon-btn tiny"${copyId ? ` id="${e(copyId)}"` : ''} data-action="copy" data-text="${e(h)}" title="Copy">${icon('copy')}</button></span>`;
 }
 
 /** Fetch the storage details of r (once per shown version, or on Refresh). */
@@ -2256,8 +2269,17 @@ function loadStorage(r, { force = false } = {}) {
   const key = `${repoKey(r)}#${aid || ''}`;
   const version = loaded(r) ? ctx.state.view.version : 0;
   const cur = ui.storage;
-  if (!force && cur && cur.key === key && cur.version === version && (cur.loading || cur.res)) return;
+  if (!force && cur && cur.key === key && cur.version === version && (cur.loading || cur.res)) {
+    // Back on the page while a zip is being stored, a private repository's
+    // switch still reads on, or after a failed read (one may be under way
+    // that this page has not seen): read again.
+    const d = cur.res?.ok ? cur.res.data : null;
+    const waiting = d ? !!d.public_zip_request || (d.repository_visibility !== 'public' && d.public_zip_auto === true) : true;
+    if (!cur.loading && waiting && !ui.zipTimer) followZip(r, cur.res?.ok ? ZIP_POLL_MS : 0);
+    return;
+  }
   const token = {};
+  const started = Date.now();
   ui.storage = { key, version, res: cur && cur.key === key ? cur.res : null, at: cur && cur.key === key ? cur.at : null, loading: true, token };
   ctx.storage(r.owner, r.name).then((res) => {
     if (ui.storage?.token !== token) return;
@@ -2266,8 +2288,73 @@ function loadStorage(r, { force = false } = {}) {
     const other = res.ok && aid && res.data?.archive_id && res.data.archive_id !== aid;
     ui.storage = other ? null : { key, version, res, at: Date.now(), loading: false, token };
     const now = parseRoute(location.hash);
-    if (!other && now.owner && repoKey(now) === repoKey(r) && now.view === 'archive') render();
+    const shown = !other && now.owner && repoKey(now) === repoKey(r) && now.view === 'archive';
+    // A public zip being stored: read again until it is listed (or settled).
+    // (`zipFollow`: a request was accepted, or seen waiting, and not yet
+    // seen settled: a failed read does not end the following.)
+    if (res.ok && res.data?.public_zip_request && !zipFollowed(r)) zipFollow(repoKey(r));
+    // An error shown for a request the details now show done is settled:
+    // a publish once the shown version has its zip, a change of the switch
+    // once it reads as asked (an answer lost on the way).
+    const flash = res.ok ? zipFlashOf(r) : null;
+    const zipped = (res.data?.public_zips || [])[0]?.version === res.data?.version;
+    if (flash && ((flash.op === 'publish' && zipped) || (flash.op === 'auto' && res.data?.public_zip_auto === flash.want))) ui.zipFlashes.delete(repoKey(r));
+    if (shown && res.ok && res.data?.public_zip_request) followZip(r, ZIP_POLL_MS);
+    // A private repository whose automatic switch still reads on: read
+    // again until the archiver's next look turns it off.
+    else if (shown && res.ok && res.data?.repository_visibility !== 'public' && res.data?.public_zip_auto === true) followZip(r, ZIP_POLL_MS * 2);
+    // A failed read while the tab is shown is tried again, less and less
+    // often (a zip may be under way that this page has not seen yet).
+    else if (shown && !res.ok) followZip(r, Math.min(ZIP_POLL_MAX_MS, (ui.zipRetryMs || ZIP_POLL_MS) * 2));
+    else {
+      ui.zipRetryMs = 0;
+      // Only an answer with nothing waiting, from a read begun after the
+      // last change asked for, settles it (wherever the page is now).
+      if (res.ok && !res.data?.public_zip_request && zipFollowed(r) && started >= ui.zipFollow.get(repoKey(r))) ui.zipFollow.delete(repoKey(r));
+    }
+    if (shown) render();
   });
+}
+
+/**
+ * The error shown on the public download of `r`, if any: one per
+ * repository, each from the request that set it (`op`: `publish`, or `auto`
+ * with the state asked for).
+ */
+function zipFlashOf(r) {
+  return ui.zipFlashes?.get(repoKey(r)) || null;
+}
+
+/** Show `flash` on the public download of the repository `key`. */
+function setZipFlash(key, flash) {
+  if (!ui.zipFlashes) ui.zipFlashes = new Map();
+  ui.zipFlashes.set(key, flash);
+}
+
+/**
+ * Follow the public zip of the repository `key` (per repository, from now):
+ * its storage details are read again until an answer begun after this says
+ * nothing waits.
+ */
+function zipFollow(key) {
+  if (!ui.zipFollow) ui.zipFollow = new Map();
+  ui.zipFollow.set(key, Date.now());
+}
+
+/** Whether the public zip of `r` is being followed ([`zipFollow`]). */
+function zipFollowed(r) {
+  return !!ui.zipFollow?.has(repoKey(r));
+}
+
+/** Read the storage details of `r` again in `ms`, while its Archive tab is shown. */
+function followZip(r, ms) {
+  clearTimeout(ui.zipTimer);
+  ui.zipRetryMs = ms > ZIP_POLL_MS ? ms : 0;
+  ui.zipTimer = setTimeout(() => {
+    ui.zipTimer = null;
+    const later = parseRoute(location.hash);
+    if (later.owner && repoKey(later) === repoKey(r) && later.view === 'archive') loadStorage(r, { force: true });
+  }, ms);
 }
 
 /** The release attachments stored on Autonomi for this archive, counted. */
@@ -2359,7 +2446,81 @@ function storagePanel(r) {
       : d.last_error ? `<div class="flash err">${xicon('alert')}<span>${AUTONOMI_DOWN.test(String(d.last_error)) ? 'Autonomi unavailable' : 'Archiver error'}: ${e(d.last_error)}</span></div>` : '',
   ].join('');
   return `<div class="Box" id="storage-panel" data-state="ok">${head}${alerts ? `<div class="Box-body alerts">${alerts}</div>` : ''}
-    <div class="storage-groups">${durable}${cache}${metadata}</div>${readsLine}</div>`;
+    <div class="storage-groups">${durable}${publicZipGroup(r, d)}${cache}${metadata}</div>${readsLine}</div>`;
+}
+
+/**
+ * A repository's public zips (`d`: its storage details). For a public one:
+ * the newest zip, with its address and a browser download link, one being
+ * stored, why the last one asked for was not, the button that asks for one
+ * of the archived version (who can push) and the automatic switch (admins).
+ * For a private one: only what was published while it was public (it stays
+ * public) and, while it is still on, the switch to turn automatic zips off.
+ */
+function publicZipGroup(r, d) {
+  const isPublic = d.repository_visibility === 'public';
+  const zips = Array.isArray(d.public_zips) ? d.public_zips : [];
+  const latest = zips[0];
+  const auto = d.public_zip_auto === true;
+  const req = d.public_zip_request;
+  const ownFlash = !!zipFlashOf(r);
+  // A private repository: only what is still worth saying (what was
+  // published, a request settling, why one was not, a switch to turn off).
+  if (!isPublic && !latest && !auto && !req && !d.public_zip_problem && !ownFlash) return '';
+  const version = num(d.durable?.manifest?.version);
+  const shownFlash = zipFlashOf(r);
+  const flash = shownFlash
+    ? `<div class="flash ${shownFlash.kind}" role="alert">${xicon('alert')}<span>${e(shownFlash.text)}</span></div>`
+    : '';
+  const shown = latest ? `<dl class="kv wide">
+      <dt>Zip of v${num(latest.version)}</dt><dd id="public-zip-address">${addr(latest.address, 'public-zip-copy')}</dd>
+      <dt>It holds</dt><dd class="plain">the files of commit <span class="sha">${e(String(latest.commit || '').slice(0, 12))}</span> in a folder <span class="mono">${e(latest.name)}/</span> (${fmtSize(num(latest.bytes))})</dd>
+      <dt>Download it</dt><dd class="plain">${latest.download_url
+        ? `<a id="public-zip-link" href="${e(latest.download_url)}" target="_blank" rel="noopener noreferrer">${icon('download')} try.autonomi.com</a>: in any browser, with no account or app`
+        : '<span class="muted">from this local test network only, by its address (<code>forge-cli download</code>)</span>'}</dd>
+      ${zips.length > 1 ? `<dt>Earlier zips</dt><dd class="plain">${zips.slice(1, 6).map((z) => `v${num(z.version)} ${addr(z.address)}`).join('<br>')}${zips.length > 6 ? `<br><span class="muted">and ${zips.length - 6} more</span>` : ''}</dd>` : ''}
+    </dl>` : '';
+  const pendingVersion = req ? num(req.version) || version : 0;
+  const pending = req
+    ? `<p class="muted" id="public-zip-pending" tabindex="-1"><span class="spinner small"></span> Storing the zip of v${pendingVersion} on Autonomi…${req.last_error ? ` Last try: ${e(req.last_error)}` : ''}</p>`
+    : '';
+  const problem = d.public_zip_problem && !req && !(latest && num(latest.version) >= num(d.public_zip_problem.version))
+    ? `<div class="flash warn" id="public-zip-problem" tabindex="-1">${xicon('alert')}<span>No zip of v${num(d.public_zip_problem.version)}: ${e(d.public_zip_problem.reason)}.</span></div>`
+    : '';
+  const live = `<div aria-live="polite">${pending}${problem}${flash}</div>`;
+  if (!isPublic) {
+    const off = auto && d.can_set_zip_auto === true
+      ? `<label class="zip-auto"><input type="checkbox" id="public-zip-auto" data-action="public-zip-auto" checked${ui.zipToggling === repoKey(r) ? ' disabled' : ''}> Publish a new zip automatically (off from the next version: the repository is private)</label>`
+      : '';
+    return `<div class="sgroup" data-kind="public" id="public-zip"><div class="sgroup-head"><span class="Label">${icon('download')} Public download</span><span class="muted">published while the repository was public</span></div>
+    ${shown}${live}<p class="note-text">The repository is private now: nothing more is published, and what was stays public on Autonomi.</p>${off}</div>`;
+  }
+  const current = latest && num(latest.version) === version;
+  const eligible = d.public_zip_head_eligible !== false;
+  // Refused for good (too large, no default branch): a new version is needed.
+  const refused = d.public_zip_problem?.permanent === true && num(d.public_zip_problem.version) === version;
+  const askable = !req && !current && version > 0 && eligible && !refused;
+  const canPublish = d.can_publish_zip === true;
+  // Signed out (a restarted archiver forgets sessions too): say how to get the button.
+  const button = !askable
+    ? ''
+    : canPublish
+      ? `<button class="btn small" id="public-zip-button" data-action="public-zip" data-version="${version}">${icon('download')} Publish a zip of v${version}</button>`
+      : !ctx.state.login
+        ? `<a class="btn small" id="public-zip-signin" href="${e(signInHref())}">${icon('download')} Sign in to publish a zip of v${version}</a>`
+        : '<p class="note-text">Someone who can push to the repository can publish a zip of it here.</p>';
+  const notEligible = !eligible && !current && version > 0 && !req
+    ? `<p class="note-text">v${version} cannot be published (it was archived while the repository was not public, before this forge recorded that, or as part of a large change archived in steps): the next push makes a version that can be.</p>`
+    : '';
+  const why = current ? '' : '<p class="note-text">Stores the files of the archived default branch as one public zip on Autonomi, which anyone can download by its address. One upload, paid like a push; it stays public even if the repository is made private later.</p>';
+  // A change under way: the switch stays disabled until it is answered.
+  const toggling = ui.zipToggling === repoKey(r) ? ' disabled' : '';
+  const autoBox = d.can_set_zip_auto === true
+    ? `<label class="zip-auto"><input type="checkbox" id="public-zip-auto" data-action="public-zip-auto"${auto ? ' checked' : ''}${toggling}> Publish a new zip automatically after every push, tag or release</label>
+      <p class="note-text">Each new version is then one more paid upload, from the owner's budget (pushes close together share one), while the repository is public; ticking it also publishes the current version at once if it has no zip yet. Making the repository private turns this off.</p>`
+    : auto ? '<p class="note-text" id="public-zip-auto-on">A new zip is published automatically after every push, tag or release.</p>' : '';
+  return `<div class="sgroup" data-kind="public" id="public-zip"><div class="sgroup-head"><span class="Label success">${icon('download')} Public download</span><span class="muted">the files as a zip, for anyone with its address</span></div>
+    ${shown}${live}${notEligible}${why}${button}${autoBox}</div>`;
 }
 
 /** Transfer and verification of the shown archive, from this page's counters. */
@@ -2535,7 +2696,9 @@ export function render() {
   // only "not archived yet", which the badge then shows as such.
   head.innerHTML = header(r.owner ? r : null);
   const wrapped = r.view === 'login' ? html : `<div class="container">${html}</div>`;
-  const focused = document.activeElement?.id;
+  // A control of the public download that had the focus when it was
+  // disabled (a click under way) still counts as focused.
+  const focused = document.activeElement?.id || ui.zipFocus || '';
   // A re-render of the same page (progress, polling) keeps what the user typed
   // in forms (Settings, the account's limits) and where the cursor was;
   // only new data for the page (e.g. settings just saved) replaces it.
@@ -2550,6 +2713,17 @@ export function render() {
     const g = document.getElementById('goto');
     g?.focus();
     g?.setSelectionRange(g.value.length, g.value.length);
+  } else if (focused?.startsWith('public-zip-')) {
+    // The public download's controls keep the keyboard focus through a
+    // re-render; the publish button, gone once a zip is under way, hands it
+    // to what replaced it (the progress line, then the new address).
+    const next = document.getElementById(focused)
+      || (focused === 'public-zip-button' || focused === 'public-zip-pending'
+        ? document.getElementById('public-zip-pending') || document.getElementById('public-zip-copy') || document.getElementById('public-zip-problem')
+        : null);
+    next?.focus();
+    // Kept until it lands (a disabled control takes no focus yet).
+    if (next && document.activeElement === next) ui.zipFocus = null;
   }
   if (ui.goto) updateGoto();
   if (r.view === 'archive') paintTransfer(r);
@@ -2619,6 +2793,7 @@ export function notify(text, kind = 'ok') {
 async function route() {
   const r = parseRoute(location.hash);
   ui.dd = null;
+  ui.zipFocus = null;
   ui.goto = '';
   ui.gotoLinks = new Map();
   // Sign-in from a repository page returns to it.
@@ -2787,6 +2962,72 @@ async function onClick(ev) {
       loadStorage(r, { force: true });
       render();
     }
+  } else if (act === 'public-zip-auto') {
+    const r = parseRoute(location.hash);
+    if (!r.owner) return;
+    const key = repoKey(r);
+    // One change at a time: another click waits for this one's answer.
+    if (ui.zipToggling === key) return;
+    // What was asked: the box's own state once clicked (it is put back as
+    // the details say once they are read again), never another
+    // repository's details.
+    const want = a.checked === true;
+    // Disabling drops the focus: keep where it was, for the next render.
+    if (document.activeElement === a) ui.zipFocus = a.id;
+    a.disabled = true;
+    // Followed until a read of the details begun after the answer confirms
+    // the switch's state (and any zip it queued), whatever the answer was.
+    const follow = () => zipFollow(key);
+    // The answer touches this repository's details only, and they are read
+    // again only while its page is shown (else when it is next shown).
+    const settle = (answer) => {
+      if (ui.zipToggling === key) ui.zipToggling = null;
+      const mine = ui.storage?.key?.startsWith(`${key}#`) && ui.storage.res?.ok ? ui.storage.res.data : null;
+      if (mine && typeof answer?.enabled === 'boolean') mine.public_zip_auto = answer.enabled;
+      follow();
+      const here = parseRoute(location.hash);
+      if (here.owner && repoKey(here) === key) loadStorage(here, { force: true });
+      else if (ui.storage?.key?.startsWith(`${key}#`)) ui.storage = null;
+    };
+    follow();
+    ui.zipToggling = key;
+    ctx.publishZipAuto(r.owner, r.name, want).then(
+      (answer) => {
+        // Its own earlier error about the switch, if any: settled.
+        if (zipFlashOf(r)?.op === 'auto') ui.zipFlashes.delete(key);
+        settle(answer);
+      },
+      (err) => {
+        setZipFlash(key, { kind: 'err', text: String(err?.message || err), op: 'auto', want });
+        settle(null);
+      },
+    );
+  } else if (act === 'public-zip') {
+    const r = parseRoute(location.hash);
+    if (!r.owner) return;
+    const key = repoKey(r);
+    if (document.activeElement === a) ui.zipFocus = a.id;
+    a.disabled = true;
+    // Followed until the details say (the answer may be lost while the
+    // request was taken); read again only while this repository is shown,
+    // else its cached details are dropped, to be read when next shown.
+    const settle = () => {
+      zipFollow(key);
+      const here = parseRoute(location.hash);
+      if (here.owner && repoKey(here) === key) loadStorage(here, { force: true });
+      else if (ui.storage?.key?.startsWith(`${key}#`)) ui.storage = null;
+      render();
+    };
+    ctx.publishZip(r.owner, r.name, num(a.dataset.version) || undefined).then(
+      () => {
+        if (zipFlashOf(r)?.op === 'publish') ui.zipFlashes.delete(key);
+        settle();
+      },
+      (err) => {
+        setZipFlash(key, { kind: 'err', text: String(err?.message || err), op: 'publish' });
+        settle();
+      },
+    );
   }
 }
 

@@ -103,7 +103,8 @@ On Linux, Chromium also needs its system libraries:
   paths.
 - **Nothing is deleted.** The scripts move disposable state to the Trash. The
   archiver removes only its own partial downloads (a fetch it killed), keeping the
-  latest set. The tests remove only their own directories, once they pass.
+  latest set, and the public zip it builds once each attempt to store it ends. The
+  tests remove only their own directories, once they pass.
 - **Every operator-facing error says what happened and what to do.**
 - **Formatting and lints** must pass before a change is sent:
 

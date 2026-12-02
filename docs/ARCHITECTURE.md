@@ -35,7 +35,7 @@ webhooks reach public hosts only.
 | Gitea | accounts, sessions, organizations, teams, permissions, repositories (names, ids, visibility), issues, pull requests, reviews, releases, live refs | its Git repositories and release attachments (both rebuildable from Autonomi), search indexes | `gitea web`, `gitea/data/gitea.db`, `gitea/data/repos/` |
 | Archiver | the archive signing key, each archive's data key, the recovery root, job state, each archive's head, payment records | mirrors, view repositories, segment and manifest caches | `forge-server archiver`, `archiver/archive.db` |
 | Hook programs | nothing | nothing | `forge-server hook ...`, run by Gitea inside each repository |
-| Autonomi | sealed segments, manifests, recovery records and attachments; one Pointer per archive | nothing | `./run.sh --local`: 25 `ant-node` nodes in one `forge-devnet` process, with a local EVM chain (Anvil); `./run.sh --mainnet`: Autonomi's public network |
+| Autonomi | sealed segments, manifests, recovery records and attachments; one Pointer per archive; public zips, when asked for | nothing | `./run.sh --local`: 25 `ant-node` nodes in one `forge-devnet` process, with a local EVM chain (Anvil); `./run.sh --mainnet`: Autonomi's public network |
 | Browsers | nothing | verified pieces, the pinned archive key, the newest version seen per archive | the archive UI (`web/`, served by the archiver) |
 
 An instance lives in one folder: `.local/forge/` for `./run.sh --local` and
@@ -162,7 +162,7 @@ until the operator has checked the wallet's transactions and removed it.
 
 | Kind | Where | If it is lost |
 |---|---|---|
-| **Durable:** sealed segments, manifests, recovery records and release attachments; one Pointer per archive | Autonomi | the history is gone (the network replicates it across nodes; the local test network keeps it only while it runs) |
+| **Durable:** sealed segments, manifests, recovery records and release attachments; one Pointer per archive; public zips asked for | Autonomi | the history is gone (the network replicates it across nodes; the local test network keeps it only while it runs) |
 | **Disposable copies:** Gitea's Git repositories and attachment files; the archiver's mirrors, views and caches; clones | local disk | rebuilt from Autonomi (`scripts/forge.sh restore`, or by the archiver itself for its own copies) |
 | **Metadata:** accounts, permissions, issues, pull requests, release titles and notes, repository names and ids | Gitea's database | not on Autonomi: back it up (`scripts/forge.sh gitea dump`) |
 | **Archive state:** each archive's head, the addresses and hashes of what was stored, the per-archive keys, jobs, payments | `archiver/archive.db` | every archive stays recoverable from the recovery root and its card; archiving continues as new archives once the instance has a new id ([OPERATIONS.md](OPERATIONS.md)) |
@@ -217,8 +217,43 @@ anything local.
   derived without the signing key: keep the cards private, with the recovery root.
 
 **Every new archive is sealed,** public repositories' included. A repository can
-change visibility at any time: nothing is ever stored in clear, and reads follow
-Gitea's current permission for the caller.
+change visibility at any time: nothing of an archive is ever stored in clear, and
+reads follow Gitea's current permission for the caller.
+
+**A public zip is published only on request.** For a public repository, someone who
+can push asks for one of the archived head on the Archive tab
+(`POST /api/repos/{owner}/{repo}/public-zip`). A worker of its own then runs
+`git archive --format=zip` on that version's default branch, read from the verified
+view with `export-subst` off, and stores the zip as an ordinary public file: its
+address is all anyone needs to download it (at `https://try.autonomi.com/#ADDRESS` on
+mainnet, or with `ant file download`). It is paid from the owner's budget, outside
+any push's reservation (a zip waiting holds none), and a version is stored once
+(`public_zips` in `archive.db`). A repository admin can make it automatic
+(`public_zip_auto`): each commit of a new version then queues its zip in the same
+transaction, replacing one still waiting, so pushes close together share the newest
+version's.
+
+The last word comes inside the paid write (`put_public_paid_if`), after every wait of
+the wallet's (its locks, the settlement of earlier payments, the spend gate's balance
+read) and just before anything is sent: the repository's default branch, as Gitea
+serves it to an anonymous visitor at that moment, must still be the archived one and
+point at the zip's commit (`ForgeApi::public_head`), and an automatic zip's switch
+must still be on. Otherwise
+it is withdrawn: nothing is sent or paid, and the payment is recorded as
+`withdrawn`. Which versions are candidates at all is decided when they are archived:
+a job records whether the repository was public at every look it took around its
+snapshot and whether the archiver saw it private meanwhile (`snapshot_public`,
+`private_seen`: a job's look, the reconciler's every 30 s, a push's admission, a
+zip's own checks). The commit of a version from such a snapshot lists it in
+`public_versions`; an interim version (a change archived in parts keeps the previous
+head) never is. Any sight of the repository private turns the automatic publication
+off. The zip worker runs beside the archive worker: building a zip never holds up
+archiving, but paid writes take turns (one paid step at a time, from its payment to
+its record, holds the archiver's pay turn, so the spending halt's marker always
+belongs to one write), so a zip being uploaded can delay a push's upload by as long. A zip that will not be published (not public, too large, no default
+branch) settles its request and keeps the reason (`public_zip_problems`) for the
+Archive tab; one whose upload fails is retried, and `/api/health` reports it after a
+minute.
 
 ## Complete history and granularity
 

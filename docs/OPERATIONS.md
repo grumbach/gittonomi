@@ -92,8 +92,10 @@ counts only, never repository names:
 - **`release_attachments`:** how many are stored.
 - **`status`:** `ok`, or `degraded` with `problems`: an archive with an error or
   frozen, a push waiting over 10 minutes, a recovery Pointer over 10 minutes behind,
-  release attachments not stored or not yet listed for recovery, or a worker pass
-  running for 30 minutes. Each problem names its reason.
+  release attachments not stored or not yet listed for recovery, public zips whose
+  upload keeps failing for a minute (`public_zips_failing`), a spending halt (mainnet:
+  every paid write waits for the operator), or a worker pass running for 30 minutes.
+  Each problem names its reason.
 
 Per repository, the archive UI shows its state, versions, lags and the last error,
 and so does `GET /api/repos/{owner}/{repo}` ([API.md](API.md)). Gitea shows an

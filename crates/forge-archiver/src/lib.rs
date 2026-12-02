@@ -12,6 +12,7 @@ pub mod db;
 pub mod forge_api;
 pub mod payments;
 pub mod policy;
+pub mod public_zip;
 pub mod recovery;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -51,10 +52,10 @@ use forge_core::store::{ImmutableStore, Paid, PaidError, StoreError};
 use forge_core::ticket::{TicketClaims, TicketError};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, Semaphore};
 
 use crate::budget::{ByteBudget, Reservation, DEFAULT_BUDGET_BYTES};
-pub use crate::db::{ArchiveCounters, ArtifactRow, Totals};
+pub use crate::db::{ArchiveCounters, ArtifactRow, PublicZipRow, Totals};
 use crate::db::{
     ArchiveHolds, ArchiveRowRaw, Commit, Db, DbError, JobRow, PushReservation, SegmentRow,
 };
@@ -66,6 +67,10 @@ use crate::payments::{
     MAX_ARTIFACTS, MAX_SEGMENTS_LISTED, MIN_GAS_WEI, RECORD_NAME_BYTES,
 };
 use crate::policy::ArchivePolicy;
+use crate::public_zip::{
+    reader_error, zip_commit, zip_name, SnapshotSource, ZipProblem, ZipRequest, ZipTarget,
+    PUBLIC_ZIP, PUBLIC_ZIP_AUTO_OUTBOX, PUBLIC_ZIP_OUTBOX, ZIP_DEADLINE,
+};
 pub use crate::recovery::{
     RecordArtifact, RecordManifest, RecordSegment, RecoveryCard, RecoveryRecord,
     RECOVERY_RECORD_SCHEMA,
@@ -468,6 +473,33 @@ enum CacheSource<'a> {
     Rename(&'a Path),
 }
 
+/// A public zip being built or uploaded, as a file of the archiver's own:
+/// removed when the attempt ends, whatever happened (a stopped archiver's
+/// are removed at its next start).
+struct StagedZip(PathBuf);
+
+impl Drop for StagedZip {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `path` made absolute against the working directory.
+fn absolute(path: &Path) -> Result<PathBuf, JobError> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    std::env::current_dir()
+        .map(|d| d.join(path))
+        .map_err(|e| JobError::Internal(format!("working directory: {e}")))
+}
+
+/// The key a public zip's reservation is held under (apart from the same
+/// archive's release attachments, paid by another worker).
+fn zip_slot(hex: &str) -> String {
+    format!("{hex}/public-zip")
+}
+
 /// Test-only callback (see [`Archiver::set_view_hook`]).
 pub type ViewHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -478,14 +510,23 @@ const BUILD_RESERVATION: u64 = 2 * forge_core::manifest::MAX_SEGMENT_BYTES;
 /// recorded yet. Dropped without [`Unrecorded::recorded`] (an error, a
 /// cancelled job), it tells the store, which stops paying when it guards its
 /// spending: a retry would pay again for what was stored.
+///
+/// The store keeps one marker for "paid, not yet recorded": one step at a
+/// time holds the archiver's pay turn, from its first payment to its record
+/// (two workers pay: the archive's and the public zips').
 struct Unrecorded<'a, S: ImmutableStore> {
     store: &'a S,
     done: bool,
+    _turn: AsyncMutexGuard<'a, ()>,
 }
 
 impl<'a, S: ImmutableStore> Unrecorded<'a, S> {
-    fn new(store: &'a S) -> Self {
-        Self { store, done: false }
+    fn new(store: &'a S, turn: AsyncMutexGuard<'a, ()>) -> Self {
+        Self {
+            store,
+            done: false,
+            _turn: turn,
+        }
     }
 
     /// What the step's paid writes stored is in the database.
@@ -566,6 +607,13 @@ struct Inner<S, F> {
     /// Archives whose release attachments are not being stored: since when
     /// (Unix seconds) and the latest reason (for health).
     artifact_problems: Mutex<HashMap<String, (u64, String)>>,
+    /// One paid step at a time, from its payment to its record (see
+    /// [`Unrecorded`]).
+    pay_turn: AsyncMutex<()>,
+    /// The public zip the zip worker is on (archive, version asked for):
+    /// shown as waiting until it ends, even once its row is settled (an
+    /// automatic one turned off while it uploads).
+    zip_running: Mutex<Option<(String, Option<u64>)>>,
     /// Attachments (by UUID) whose download failed, and when: tried again
     /// after an hour, so they never keep the others waiting.
     artifact_failures: Mutex<HashMap<String, Instant>>,
@@ -806,6 +854,15 @@ where
                 }
             }
         }
+        // Public zips a stopped archiver was building or uploading: built
+        // again when retried.
+        if let Ok(entries) = std::fs::read_dir(&dirs.pending) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().ends_with(".public-zip") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         let db = Db::open(&base.join("archive.db"))?;
         let disk = (dir_bytes(&dirs.cache), dir_bytes(&dirs.quarantine));
         Ok(Self {
@@ -847,6 +904,8 @@ where
                 account_lock: AsyncMutex::new(()),
                 unadmitted: Mutex::new(HashMap::new()),
                 artifact_problems: Mutex::new(HashMap::new()),
+                pay_turn: AsyncMutex::new(()),
+                zip_running: Mutex::new(None),
                 artifact_failures: Mutex::new(HashMap::new()),
                 consolidations: Mutex::new(HashMap::new()),
                 covered_retained: Mutex::new(HashMap::new()),
@@ -1876,6 +1935,12 @@ where
             }
             Err(e) => return Err(forge_err(e)),
         };
+        // Every pass sees the repository (the reconciler asks every 30 s):
+        // private, its automatic public zips stop, pushed to or not.
+        if info.private {
+            self.note_private(aid)
+                .map_err(|e| JobError::Internal(e.to_string()))?;
+        }
         // A sealed archive stays sealed whatever the repository's visibility
         // becomes (nothing is ever stored in clear for it). A public archive
         // (in clear) is frozen when its repository turns private: nothing of
@@ -1982,6 +2047,10 @@ where
     /// Fetch and freeze the snapshot. `None` = no change.
     async fn start_job(&self, aid: &Digest, hooks: &Hooks) -> Result<Option<JobRow>, JobError> {
         let hex = aid.to_hex();
+        // Any sight of the repository private from here to the snapshot's
+        // end (a look of this job, a push's admission) keeps it from public
+        // zips: counted before the first look.
+        let private_seen = self.inner.db.private_seen(&hex)?;
         let info = self.lifecycle_gate(aid).await?;
         let row = self.job_row(aid)?;
         let gen = row.change_gen;
@@ -2354,6 +2423,28 @@ where
             forge: json(&forge)?,
             ..JobRow::default()
         };
+        // Whether a public zip may hold this snapshot: the repository was
+        // public before it was taken and still is after (a change of
+        // visibility in between counts as private).
+        // (A forge that cannot answer is no sight of a private repository:
+        // the job is tried again.)
+        let last_look = self
+            .inner
+            .forge
+            .repo_by_id(info.id)
+            .await
+            .map_err(forge_err)?;
+        if last_look.private {
+            self.note_private(aid)
+                .map_err(|e| JobError::Internal(e.to_string()))?;
+        }
+        let looked_public = !info.private && !after.private && !last_look.private;
+        let source = if looked_public && self.inner.db.private_seen(&hex)? == private_seen {
+            SnapshotSource::Public
+        } else {
+            SnapshotSource::Private
+        };
+        self.inner.db.set_snapshot_source(&hex, gen, source)?;
         self.inner.db.save_job(&hex, &job, now())?;
         Self::crash(hooks, Phase::Snapshotted)?;
         Ok(Some(job))
@@ -2602,6 +2693,10 @@ where
             return Err(self.close_generation(aid, job.gen, &reason)?);
         }
         if interim {
+            // It keeps the previous head: no public zip of it by itself.
+            self.inner
+                .db
+                .set_snapshot_source(&hex, job.gen, SnapshotSource::Interim)?;
             job.snapshot = json(&SnapshotJson {
                 head: snapshot.head.clone(),
                 refs: snapshot.refs.clone(),
@@ -2674,7 +2769,7 @@ where
     async fn store_segment(&self, aid: &Digest, job: &mut JobRow) -> Result<(), JobError> {
         let hex = aid.to_hex();
         let row = self.job_row(aid)?;
-        let step = Unrecorded::new(&self.inner.store);
+        let step = Unrecorded::new(&self.inner.store, self.inner.pay_turn.lock().await);
         if let Some(seg_json) = &job.segment {
             let desc: SegmentDesc = from_json(seg_json)?;
             let domain = Self::domain(aid, &row);
@@ -2824,7 +2919,7 @@ where
     /// commit the DB keeps only where it lives and its SHA-256.
     async fn store_manifest(&self, aid: &Digest, job: &mut JobRow) -> Result<(), JobError> {
         let row = self.job_row(aid)?;
-        let step = Unrecorded::new(&self.inner.store);
+        let step = Unrecorded::new(&self.inner.store, self.inner.pay_turn.lock().await);
         let env = job
             .envelope
             .clone()
@@ -2894,6 +2989,22 @@ where
                 json(&serde_json::json!({ "archive_id": hex }))?,
             ));
         }
+        let source = self.inner.db.snapshot_source(&hex, job.gen)?;
+        let public_source = source == SnapshotSource::Public;
+        if public_source {
+            // Queued in the commit's own transaction, only if the switch is on
+            // then (`Db::commit`), replacing a waiting one: pushes in quick
+            // succession share the newest version's zip. A switch turned on
+            // meanwhile queues the head itself.
+            outbox.push((
+                PUBLIC_ZIP_AUTO_OUTBOX.to_string(),
+                json(&ZipTarget { version: m.version })?,
+            ));
+        } else if source == SnapshotSource::Private && self.inner.db.public_zip_auto(&hex)? {
+            // Archived while the repository was private: that ends the
+            // automatic publication (an admin turns it on again).
+            self.stop_auto_zips(aid, m.version)?;
+        }
         for r in m.refs.iter().filter(|r| r.name.starts_with("refs/heads/")) {
             let changed = previous.as_ref().is_none_or(|p| {
                 !p.manifest
@@ -2945,6 +3056,7 @@ where
                 _ => false,
             },
             outbox,
+            public_source,
             now: now(),
         })?;
         if !ok {
@@ -3011,34 +3123,81 @@ where
 
     /// Process due outbox rows (Pointer publication and forge statuses) and
     /// reconcile recovery cards. Failed rows stay pending with backoff.
+    /// Public zips wait for [`Self::process_public_zips`]: optional, and
+    /// slow, they never hold up what makes pushes durable.
     ///
     /// # Errors
     /// DB errors (individual row failures are counted, not returned).
     pub async fn process_outbox(&self) -> Result<OutboxReport, JobError> {
+        self.process_rows(false).await
+    }
+
+    /// Publish the due public zips (asked for, or automatic), one after the
+    /// other; run it apart from [`Self::process_outbox`]. Failed ones stay
+    /// pending with backoff.
+    ///
+    /// # Errors
+    /// DB errors (individual row failures are counted, not returned).
+    pub async fn process_public_zips(&self) -> Result<OutboxReport, JobError> {
+        self.process_rows(true).await
+    }
+
+    async fn process_rows(&self, zips: bool) -> Result<OutboxReport, JobError> {
         let newest_first = self.inner.outbox_newest_first.load(Ordering::Relaxed);
         let mut report = OutboxReport::default();
         for row in self.inner.db.pending_outbox(newest_first, now())? {
+            let zip = matches!(
+                row.kind.as_str(),
+                PUBLIC_ZIP_OUTBOX | PUBLIC_ZIP_AUTO_OUTBOX
+            );
+            if zip != zips {
+                continue;
+            }
             let res = match row.kind.as_str() {
                 "pointer" => self.publish_pointer(&row.archive_id).await,
+                PUBLIC_ZIP_OUTBOX => {
+                    self.publish_public_zip(&row.archive_id, &row.payload, false)
+                        .await
+                }
+                PUBLIC_ZIP_AUTO_OUTBOX => {
+                    self.publish_public_zip(&row.archive_id, &row.payload, true)
+                        .await
+                }
                 "status" => self.post_status(&row.payload).await,
                 other => Err(internal(format!("unknown outbox kind {other}"))),
             };
             match res {
                 Ok(()) => {
                     report.done += 1;
-                    self.inner.db.outbox_result(row.id, None, now())?;
+                    self.inner
+                        .db
+                        .outbox_result(row.id, &row.payload, None, now())?;
                 }
                 Err(e) => {
                     report.failed += 1;
+                    tracing::warn!(
+                        "archive {}: {} failed (retried later): {e}",
+                        row.archive_id,
+                        row.kind
+                    );
+                    // A zip's error is shown to its repository's readers:
+                    // local paths are left out (the log above has them).
+                    let shown = if zip {
+                        reader_error(&e.to_string())
+                    } else {
+                        e.to_string()
+                    };
                     self.inner
                         .db
-                        .outbox_result(row.id, Some(&e.to_string()), now())?;
+                        .outbox_result(row.id, &row.payload, Some(&shown), now())?;
                 }
             }
         }
-        for hex in self.inner.db.archives_with_pointer()? {
-            if let Ok(aid) = Digest::parse(&hex) {
-                let _ = self.ensure_recovery_card(&aid);
+        if !zips {
+            for hex in self.inner.db.archives_with_pointer()? {
+                if let Ok(aid) = Digest::parse(&hex) {
+                    let _ = self.ensure_recovery_card(&aid);
+                }
             }
         }
         Ok(report)
@@ -3116,7 +3275,7 @@ where
             }
         }
         let owner = owner_of(row.full_name.as_deref().unwrap_or_default());
-        let step = Unrecorded::new(&self.inner.store);
+        let step = Unrecorded::new(&self.inner.store, self.inner.pay_turn.lock().await);
         let (payer, by) = self.payer(&owner, &aid, "pointer", 0).await?;
         let id = self.begin_payment(&owner, &aid, row.head_version, "pointer", 0, by, &payer)?;
         let pointer = self.finish_payment(
@@ -3248,7 +3407,7 @@ where
         let sealed = seal_record(root, aid, &plain).map_err(internal)?;
         let owner = owner_of(row.full_name.as_deref().unwrap_or_default());
         let bytes = sealed.len() as u64;
-        let step = Unrecorded::new(&self.inner.store);
+        let step = Unrecorded::new(&self.inner.store, self.inner.pay_turn.lock().await);
         // Both writes are admitted before either pays: the Pointer is not
         // refused once its record is paid for.
         let (payer, by) = self.payer(&owner, aid, "record", bytes).await?;
@@ -3269,6 +3428,411 @@ where
         self.inner.db.set_record_artifacts(&hex, listed)?;
         step.recorded();
         self.ensure_recovery_card(aid)
+    }
+
+    /// Publish the requested public zip ([`public_zip`]) of `hex`'s
+    /// committed head, if its repository is public and that version has none
+    /// yet. The request is done when it returns `Ok`; an error keeps it
+    /// pending (retried with backoff, and shown on the archive page).
+    /// Publish the public zip an outbox row asks for (`payload`: a
+    /// [`ZipTarget`]; `auto`: an automatic one). A zip that will not be
+    /// published (a private repository or version, too large...) settles the
+    /// row with its reason kept for the archive page; a failure to store it
+    /// is retried.
+    async fn publish_public_zip(
+        &self,
+        hex: &str,
+        payload: &str,
+        auto: bool,
+    ) -> Result<(), JobError> {
+        let aid = Digest::parse(hex).map_err(JobError::Internal)?;
+        // A row from before versions were named asks for the head.
+        let version = serde_json::from_str::<ZipTarget>(payload)
+            .ok()
+            .map(|t| t.version);
+        // No archive lock: archiving goes on meanwhile (the zip reads a
+        // committed version, from the view under its own lock).
+        if let Ok(mut running) = self.inner.zip_running.lock() {
+            *running = Some((hex.to_string(), version));
+        }
+        let published = self.publish_public_zip_locked(&aid, version, auto).await;
+        if let Ok(mut running) = self.inner.zip_running.lock() {
+            *running = None;
+        }
+        self.release_unadmitted(&zip_slot(hex));
+        // An automatic one turned off meanwhile is no failure to report: no
+        // row is left to retry it.
+        let cancelled = auto && !self.inner.db.public_zip_auto(hex).unwrap_or(false);
+        // The other kind's request, waiting after a failure of its own, keeps
+        // the archive reported as failing whatever this one did.
+        let other = if auto {
+            PUBLIC_ZIP_OUTBOX
+        } else {
+            PUBLIC_ZIP_AUTO_OUTBOX
+        };
+        let other_failing = self
+            .inner
+            .db
+            .pending_of(hex, &[other])
+            .ok()
+            .flatten()
+            .is_some_and(|(_, e)| e.is_some());
+        let failing = match &published {
+            Err(e) if !cancelled => Some(Some(e.to_string())),
+            _ if other_failing => None,
+            _ => Some(None),
+        };
+        if let Some(failing) = failing {
+            if let Err(e) = self
+                .inner
+                .db
+                .set_public_zip_failing(hex, failing.as_deref(), now())
+            {
+                tracing::warn!("archive {aid}: public zip health not recorded: {e}");
+            }
+        }
+        published
+    }
+
+    /// Archives whose public zip keeps failing: archive id, since when
+    /// (Unix seconds), the latest reason.
+    #[must_use]
+    pub fn public_zip_failures(&self) -> Vec<(String, u64, String)> {
+        self.inner.db.public_zips_failing().unwrap_or_default()
+    }
+
+    /// Clear `hex`'s public zip failure from health unless a zip asked for
+    /// still waits (its own failure stays reported).
+    fn clear_failing_unless_asked(&self, hex: &str) -> Result<(), DbError> {
+        if self
+            .inner
+            .db
+            .pending_of(hex, &[PUBLIC_ZIP_OUTBOX])?
+            .is_none()
+        {
+            self.inner.db.set_public_zip_failing(hex, None, now())?;
+        }
+        Ok(())
+    }
+
+    /// The repository of `aid` was seen private (a job's look, the
+    /// reconciler's, a push's admission): no snapshot taken across this is
+    /// published as a public zip, and automatic zips stop.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn note_private(&self, aid: &Digest) -> Result<(), ArchiverError> {
+        let hex = aid.to_hex();
+        self.inner.db.note_private(&hex)?;
+        let head = self.inner.db.archive(&hex)?.map_or(0, |r| r.head_version);
+        self.stop_auto_zips(aid, head)
+            .map_err(|e| ArchiverError::Io(e.to_string()))
+    }
+
+    /// Turn `aid`'s automatic public zips off because `version` was archived
+    /// while the repository was private (or it is private now), and drop the
+    /// one waiting.
+    fn stop_auto_zips(&self, aid: &Digest, version: u64) -> Result<(), JobError> {
+        let hex = aid.to_hex();
+        if self.inner.db.public_zip_auto(&hex)? {
+            self.inner
+                .db
+                .switch_public_zip_auto(&hex, false, "", now())?;
+            self.clear_failing_unless_asked(&hex)?;
+            self.inner.db.set_public_zip_problem(
+                &hex,
+                Some((
+                    version,
+                    "the repository was private: automatic public zips were turned off",
+                    false,
+                )),
+                now(),
+            )?;
+            tracing::info!(
+                "archive {aid}: automatic public zips turned off: the repository was private at v{version}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The repository of `repo_id` if it is public now (`None`: private,
+    /// internal, hidden through its owner, or deleted).
+    async fn public_repo(&self, repo_id: u64) -> Result<Option<RepoInfo>, JobError> {
+        match self.inner.forge.repo_by_id(repo_id).await {
+            Ok(i) if !i.private => Ok(Some(i)),
+            Ok(_) | Err(ForgeError::NotFound) => Ok(None),
+            Err(e) => Err(forge_err(e)),
+        }
+    }
+
+    /// Is the zip of `commit` (on `branch`) still wanted? Exactly what
+    /// anyone, signed in or not, reads from the forge as the repository's
+    /// default branch now, for the same repository, and (an automatic one,
+    /// `auto`) its switch still on: else [`StoreError::Withdrawn`] with why
+    /// (`Unavailable`: the forge could not say, or the repository changed
+    /// hands: prepared again). The forge is asked first and the switch read
+    /// after it: nothing is awaited after the switch.
+    async fn zip_wanted(
+        &self,
+        aid: &Digest,
+        info: &RepoInfo,
+        branch: &str,
+        commit: &str,
+        auto: bool,
+    ) -> Result<(), StoreError> {
+        let looked = match self.inner.forge.public_head(info).await {
+            // Another repository at that name now (a transfer, a rename and a
+            // reuse): prepared again, for whoever owns it.
+            Ok(Some(head)) if head.id != info.id || head.full_name != info.full_name => {
+                return Err(StoreError::Unavailable(
+                    "the repository was renamed or transferred while its zip was prepared; prepared again".to_string(),
+                ))
+            }
+            Ok(Some(head)) if head.branch != branch => Err(format!(
+                "the forge's default branch is now {:?}, not {branch:?}: the next version can be published",
+                head.branch
+            )),
+            Ok(Some(head)) if head.tip.as_deref() == Some(commit) => Ok(()),
+            Ok(Some(_)) => Err(format!(
+                "the forge's default branch ({branch}) is no longer this version's commit: the next version can be published"
+            )),
+            Ok(None) => {
+                let _ = self.note_private(aid);
+                Err("anyone not signed in can no longer read the repository (it is private, or hidden)".to_string())
+            }
+            Err(e) => {
+                return Err(StoreError::Unavailable(format!(
+                    "the forge could not say whether it is public: {e}"
+                )))
+            }
+        };
+        looked.map_err(StoreError::Withdrawn)?;
+        let hex = aid.to_hex();
+        if auto && !self.inner.db.public_zip_auto(&hex).unwrap_or(false) {
+            return Err(StoreError::Withdrawn(
+                "its automatic zips were turned off while it was prepared".to_string(),
+            ));
+        }
+        // Its funds are still set aside (a reservation left waiting too long
+        // is released, and another push may have taken them): else it is
+        // tried again, reserving afresh.
+        let held = self
+            .inner
+            .unadmitted
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&zip_slot(&hex)).cloned())
+            .unwrap_or_default();
+        if !held
+            .iter()
+            .all(|id| self.inner.db.reservation_held(*id).unwrap_or(false))
+        {
+            return Err(StoreError::Unavailable(
+                "the funds set aside for it were released while it waited; tried again".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn publish_public_zip_locked(
+        &self,
+        aid: &Digest,
+        version: Option<u64>,
+        auto: bool,
+    ) -> Result<(), JobError> {
+        let hex = aid.to_hex();
+        let row = self.job_row(aid)?;
+        let version = version.unwrap_or(row.head_version);
+        if version == 0 || version > row.head_version || row.state == "tombstoned" {
+            return Ok(());
+        }
+        // Turned off since it was queued.
+        if auto && !self.inner.db.public_zip_auto(&hex)? {
+            return Ok(());
+        }
+        if self.inner.db.public_zip(&hex, version)?.is_some() {
+            return Ok(());
+        }
+        // `permanent`: asking again for this version cannot help.
+        let not_published = |why: &str, permanent: bool| -> Result<(), JobError> {
+            tracing::info!("archive {aid}: no public zip of v{version}: {why}");
+            self.inner
+                .db
+                .set_public_zip_problem(&hex, Some((version, why, permanent)), now())?;
+            Ok(())
+        };
+        if !self.inner.db.version_public(&hex, version)? {
+            return not_published(
+                "it was archived while the repository was not public: only a version archived while it is public is published",
+                true,
+            );
+        }
+        let Some(info) = self.public_repo(row.forge_repo_id).await? else {
+            // Seen private (or gone), whichever request looked.
+            self.note_private(aid)
+                .map_err(|e| JobError::Internal(e.to_string()))?;
+            return not_published(
+                "the repository is not public now (private, or deleted)",
+                false,
+            );
+        };
+        let Some(envelope) = self
+            .manifest_envelope(aid, version)
+            .await
+            .map_err(head_err)?
+        else {
+            return not_published("its manifest is not recorded", true);
+        };
+        let opened = open_manifest(&envelope, &self.inner.key.public(), aid).map_err(internal)?;
+        let Some(commit) = zip_commit(&opened.manifest) else {
+            return not_published("its HEAD names no archived branch", true);
+        };
+        let name = zip_name(&info.full_name);
+        let cap = self.segment_cap();
+        // The archived history up to the head: every archived version's
+        // commits are in it.
+        let (view, _) = self.view_repo(aid).await?;
+        // Built on disk (one file per archive, replaced each time): its bytes
+        // come into memory only for the upload, under the pay turn and a
+        // budget reservation, as a segment's do.
+        // (Absolute: git runs inside the view, and a relative state folder
+        // would put it there.) Removed after this attempt, whatever happens.
+        let staged = StagedZip(absolute(
+            &self.inner.dirs.pending.join(format!("{aid}.public-zip")),
+        )?);
+        let file = staged.0.clone();
+        // The view is not rebuilt while the zip reads it.
+        let guard = lock_for(&self.inner.view_locks, *aid).lock_owned().await;
+        let (commit_c, name_c, file_c) = (commit.clone(), name.clone(), file.clone());
+        let built = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            public_zip::zip_to_file(&view, &commit_c, &name_c, cap, &file_c)
+        })
+        .await
+        .map_err(internal)?;
+        let size = match built {
+            Ok(n) => n,
+            // Too slow (the machine busy): asking again may do; too large:
+            // never for this version.
+            Err(GitError::Limit { detail, .. }) if detail.contains("deadline") => {
+                return not_published(
+                    &format!(
+                        "zipping its files took over {} s: ask again later",
+                        ZIP_DEADLINE.as_secs()
+                    ),
+                    false,
+                );
+            }
+            Err(GitError::Limit { .. }) => {
+                return not_published(&format!("its files make a zip over {cap} bytes"), true);
+            }
+            // (Its words name local paths: the log has them, readers see a
+            // fixed reason.)
+            Err(e) => {
+                tracing::warn!("archive {aid}: public zip of v{version} not built: {e}");
+                return Err(JobError::Pipeline(
+                    "the zip could not be built (the archiver's log says why)".to_string(),
+                ));
+            }
+        };
+        // Built: is it still the same repository, under the same owner (who
+        // pays)? A transfer or a rename meanwhile: prepared again.
+        match self.public_repo(row.forge_repo_id).await? {
+            Some(now) if now.full_name == info.full_name => {}
+            Some(_) => {
+                return Err(JobError::Forge(
+                    "the repository was renamed or transferred while its zip was prepared; prepared again".to_string(),
+                ))
+            }
+            None => {
+                self.note_private(aid).map_err(|e| JobError::Internal(e.to_string()))?;
+                return not_published(
+                    "the repository stopped being public while its zip was prepared",
+                    false,
+                );
+            }
+        }
+        let owner = owner_of(&info.full_name);
+        let branch = opened
+            .manifest
+            .head
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&opened.manifest.head)
+            .to_string();
+        // Still wanted before any funds are reserved (an obsolete request is
+        // settled even when it could not be paid for); asked again, last,
+        // inside the paid write.
+        match self.zip_wanted(aid, &info, &branch, &commit, auto).await {
+            Ok(()) => {}
+            Err(StoreError::Withdrawn(why)) => return not_published(&why, false),
+            Err(e) => return Err(JobError::from(e)),
+        }
+        // The pay turn (no other write is paid until this one is recorded),
+        // then the memory its upload needs (the zip and its encryption), in
+        // that order, as for a segment.
+        let step = Unrecorded::new(&self.inner.store, self.inner.pay_turn.lock().await);
+        let _memory = self
+            .inner
+            .budget
+            .reserve(size.saturating_mul(4))
+            .await
+            .map_err(internal)?;
+        let bytes = tokio::fs::read(&file).await.map_err(internal)?;
+        if bytes.len() as u64 != size {
+            return Err(internal("the public zip changed on disk before its upload"));
+        }
+        let sha = Digest::of(&bytes);
+        let (payer, by) = self.payer(&owner, aid, PUBLIC_ZIP, size).await?;
+        let id = self.begin_payment(&owner, aid, version, PUBLIC_ZIP, size, by, &payer)?;
+        // The last word, inside the paid write once the wallet is ready and
+        // just before anything is sent: the zip holds exactly what anyone,
+        // signed in or not, reads from the forge as its default branch now,
+        // and (an automatic one) the switch is still on.
+        let ready = self.zip_wanted(aid, &info, &branch, &commit, auto);
+        let address = match payer.put_public_paid_if(bytes, ready).await {
+            Err(PaidError {
+                error: StoreError::Withdrawn(why),
+                paid,
+            }) => {
+                self.inner.db.finish_payment(id, paid, "withdrawn")?;
+                step.recorded();
+                return not_published(&why, false);
+            }
+            // A refusal of the payment gate (a halt, a limit, a lapsed lease)
+            // names files: the log has it, readers see a fixed reason.
+            Err(PaidError {
+                error: StoreError::Refused(why),
+                paid,
+            }) => {
+                tracing::warn!("archive {aid}: public zip of v{version} not paid: {why}");
+                self.finish_payment(
+                    id,
+                    Err::<(Digest, Paid), _>(PaidError {
+                        error: StoreError::Refused(
+                            "the archiver pays nothing now (spending is halted, or a spend limit is reached: ./run.sh status says why)".to_string(),
+                        ),
+                        paid,
+                    }),
+                )?
+            }
+            res => self.finish_payment(id, res)?,
+        };
+        self.inner.db.insert_public_zip(
+            &hex,
+            &PublicZipRow {
+                version,
+                commit,
+                name,
+                address: address.to_hex(),
+                bytes: size,
+                sha256: sha.to_hex(),
+                published_at: now(),
+            },
+        )?;
+        self.inner.db.set_public_zip_problem(&hex, None, now())?;
+        step.recorded();
+        tracing::info!("archive {aid}: public zip of v{version} stored at {address}");
+        Ok(())
     }
 
     /// Store `aid`'s new release attachments on Autonomi (sealed archives
@@ -3502,7 +4066,7 @@ where
             .map_err(internal)?;
             let stored_sha = Digest::of(sealed.as_bytes());
             let size = sealed.as_bytes().len() as u64;
-            let step = Unrecorded::new(&self.inner.store);
+            let step = Unrecorded::new(&self.inner.store, self.inner.pay_turn.lock().await);
             let (payer, by) = self.payer(&owner, aid, "artifact", size).await?;
             let id =
                 self.begin_payment(&owner, aid, row.head_version, "artifact", size, by, &payer)?;
@@ -3692,6 +4256,112 @@ where
         self.inner.db.artifact_stored_at(&hex, listed).ok()?
     }
 
+    /// Ask for a public zip of `aid`'s archived `version` ([`public_zip`]):
+    /// the next pass of the zip worker publishes it. `false` when that
+    /// version (or a newer one) is already asked for.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn request_public_zip(&self, aid: &Digest, version: u64) -> Result<bool, ArchiverError> {
+        let payload = serde_json::to_string(&ZipTarget { version }).map_err(io)?;
+        // One waits per archive: a newer version takes an older one's place.
+        Ok(self
+            .inner
+            .db
+            .enqueue_replacing(&aid.to_hex(), PUBLIC_ZIP_OUTBOX, &payload)?)
+    }
+
+    /// The public zip of `aid` waiting to be published, if any.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn public_zip_request(&self, aid: &Digest) -> Result<Option<ZipRequest>, ArchiverError> {
+        let hex = aid.to_hex();
+        let waiting = self
+            .inner
+            .db
+            .pending_of(&hex, &[PUBLIC_ZIP_OUTBOX, PUBLIC_ZIP_AUTO_OUTBOX])?
+            .map(|(payload, last_error)| ZipRequest {
+                version: serde_json::from_str::<ZipTarget>(&payload)
+                    .ok()
+                    .map(|t| t.version),
+                last_error,
+            });
+        // One under way whose row was settled meanwhile (an automatic one
+        // turned off during its upload) is still shown until it ends.
+        let running = self
+            .inner
+            .zip_running
+            .lock()
+            .ok()
+            .and_then(|r| r.clone())
+            .filter(|(h, _)| *h == hex)
+            .map(|(_, version)| ZipRequest {
+                version,
+                last_error: None,
+            });
+        Ok(waiting.or(running))
+    }
+
+    /// Why the last public zip of `aid` asked for was not published.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn public_zip_problem(&self, aid: &Digest) -> Result<Option<ZipProblem>, ArchiverError> {
+        Ok(self.inner.db.public_zip_problem(&aid.to_hex())?)
+    }
+
+    /// Whether `aid`'s `version` was archived while the repository was
+    /// public (only such a version is published as a zip).
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn version_public(&self, aid: &Digest, version: u64) -> Result<bool, ArchiverError> {
+        Ok(self.inner.db.version_public(&aid.to_hex(), version)?)
+    }
+
+    /// Whether new versions of `aid` get a public zip.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn public_zip_auto(&self, aid: &Digest) -> Result<bool, ArchiverError> {
+        Ok(self.inner.db.public_zip_auto(&aid.to_hex())?)
+    }
+
+    /// Give new versions of `aid` a public zip from now on (`on`, as `login`
+    /// asked), or stop (a waiting automatic one is dropped). Turned on, the
+    /// archived head gets one too if it has none and was archived while the
+    /// repository was public. Each zip is published only while the
+    /// repository is public. Returns whether a zip of the head was queued.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn set_public_zip_auto(
+        &self,
+        aid: &Digest,
+        on: bool,
+        login: &str,
+    ) -> Result<bool, ArchiverError> {
+        let hex = aid.to_hex();
+        // The switch, the head and its row in one transaction.
+        let queued = self
+            .inner
+            .db
+            .switch_public_zip_auto(&hex, on, login, now())?;
+        if !on {
+            self.clear_failing_unless_asked(&hex)?;
+        }
+        Ok(queued)
+    }
+
+    /// `aid`'s public zips on Autonomi, newest version first.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn public_zips(&self, aid: &Digest) -> Result<Vec<PublicZipRow>, ArchiverError> {
+        Ok(self.inner.db.public_zips(&aid.to_hex())?)
+    }
+
     /// Release attachments of `aid` stored on Autonomi.
     ///
     /// # Errors
@@ -3752,7 +4422,8 @@ where
     }
 
     /// The store paying one of `owner`'s writes to archive `aid` (`what`:
-    /// segment, manifest, pointer or artifact, of `bytes`): the archiver's own
+    /// segment, manifest, record, pointer, artifact or public zip, of
+    /// `bytes`): the archiver's own
     /// wallet, charged to the owner's sponsored budget. An accepted change is
     /// archived, but never with funds promised to another (see
     /// [`Archiver::take_payer`]); otherwise the write waits (the archive
@@ -3790,20 +4461,33 @@ where
                 .saturating_add(record.gas_wei)
                 .saturating_add(pointer.gas_wei);
         }
-        // A release attachment comes with no push: nothing was reserved for
-        // it at admission, so it must fit what is free of every reservation.
-        let admitted = what != "artifact";
+        // A release attachment and a public zip come with no push: nothing
+        // was reserved for them at admission, so they must fit what is free
+        // of every reservation. Their reservations are kept apart, each
+        // released by its own worker.
+        let hex = aid.to_hex();
+        let unadmitted = match what {
+            "artifact" => Some(hex),
+            PUBLIC_ZIP => Some(zip_slot(&hex)),
+            _ => None,
+        };
         let sponsor = self.inner.store.payer_address().unwrap_or_default();
         match self
-            .take_payer(owner, aid, &sponsor, need, admitted)
+            .take_payer(owner, aid, &sponsor, need, unadmitted.as_deref())
             .await?
         {
             None => Ok((self.inner.store.clone(), PaidBy::Sponsor)),
             Some(reason) => {
                 tracing::warn!("{owner}'s write waits: {reason}");
-                Err(JobError::Pipeline(format!(
-                    "{reason}: archiving waits until an admin raises the budget"
-                )))
+                // A release attachment or a public zip: only a budget is raised
+                // by an admin; the rest clears by itself or by the operator
+                // (funds, a spending halt). A push's writes keep their advice.
+                let then = if unadmitted.is_none() || reason.contains("budget") {
+                    "archiving waits until an admin raises the budget"
+                } else {
+                    "it is tried again"
+                };
+                Err(JobError::Pipeline(format!("{reason}: {then}")))
             }
         }
     }
@@ -3824,18 +4508,28 @@ where
     /// lock, with the wallet's balances read under it too: no admission
     /// counts the same funds meanwhile.
     ///
-    /// A write that no admission reserved (`admitted` false: a release
-    /// attachment) needs its estimate free of every reservation, this
-    /// archive's included, and moves none.
+    /// A write that no admission reserved (`unadmitted`: a release
+    /// attachment or a public zip, with the key its worker releases it by)
+    /// needs its estimate free of every reservation, this archive's
+    /// included, and moves none.
     async fn take_payer(
         &self,
         owner: &str,
         aid: &Digest,
         wallet: &str,
         need: Paid,
-        admitted: bool,
+        unadmitted: Option<&str>,
     ) -> Result<Option<String>, JobError> {
         let _one = self.inner.admit_lock.lock().await;
+        if unadmitted.is_some() {
+            // Reservations of changes archived since hold no funds any more:
+            // released first, as an admission does (no push needs to come by
+            // for a zip or an attachment to see the funds they free).
+            self.inner
+                .db
+                .release_reservations(now(), RESERVATION_STALE_SECS)
+                .map_err(internal)?;
+        }
         let balances = self.inner.store.balances().await?;
         let hex = aid.to_hex();
         let db = &self.inner.db;
@@ -3849,7 +4543,7 @@ where
                 .iter()
                 .all(|(b, w)| b == PaidBy::Sponsor.name() && w.eq_ignore_ascii_case(wallet));
         let (budget, _, spent) = self.sponsorship(owner).map_err(internal)?;
-        if !admitted {
+        if let Some(slot) = unadmitted {
             let others = db
                 .reserved_by_others(owner, wallet, &hex)
                 .map_err(internal)?;
@@ -3862,9 +4556,28 @@ where
                 .saturating_sub(others.wallet_gas_wei)
                 .saturating_sub(own_gas);
             if free_atto < need.storage_atto || free_gas < need.gas_wei {
-                return Ok(Some(
-                    "the sponsor's free funds are promised to pushes".to_string(),
-                ));
+                // The store's own reason when its guard refuses (a halt, a
+                // floor, a ceiling), else what the balances say.
+                // (The reason itself names files and amounts: the operator's
+                // log has it; the error repository readers see stays fixed.)
+                if let Some(why) = self.inner.store.spend_refusal().await {
+                    tracing::warn!(
+                        "archive {aid}: a write waits: the archiver pays nothing now: {why}"
+                    );
+                    return Ok(Some(
+                        "the archiver pays nothing now (spending is halted, or a spend limit is reached: ./run.sh status says why)".to_string(),
+                    ));
+                }
+                let why = if balances.tokens_atto == 0 && balances.gas_wei == 0 {
+                    "the archiver's wallet is empty"
+                } else if balances.tokens_atto < need.storage_atto
+                    || balances.gas_wei < need.gas_wei
+                {
+                    "the archiver's wallet holds less than this write is estimated to cost"
+                } else {
+                    "the archiver's free funds are promised to pushes being archived"
+                };
+                return Ok(Some(why.to_string()));
             }
             let room = budget
                 .saturating_sub(spent.storage_atto)
@@ -3897,7 +4610,7 @@ where
                 )
                 .map_err(internal)?;
             if let Ok(mut g) = self.inner.unadmitted.lock() {
-                g.entry(hex).or_default().push(id);
+                g.entry(slot.to_string()).or_default().push(id);
             }
             return Ok(None);
         }
@@ -3932,8 +4645,8 @@ where
         Ok(None)
     }
 
-    /// What one write of `bytes` (`what`: segment, manifest or pointer) may
-    /// cost: its chunks at the highest price seen (or the bootstrap price),
+    /// What one write of `bytes` (`what`: a pointer update, else a content
+    /// write) may cost: its chunks at the highest price seen (or the bootstrap price),
     /// and the gas of one write: the highest seen (approvals included), or
     /// [`MIN_GAS_WEI`] before any was seen, as admission counts it.
     fn write_estimate(&self, what: &str, bytes: u64) -> Paid {

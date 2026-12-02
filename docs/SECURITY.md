@@ -27,6 +27,24 @@ owner's own ([MAINNET.md](MAINNET.md)).
   public repositories' included. Each sealed blob is bound to its archive and to the
   hash of its plaintext. Each archive's recovery record, which holds its key, is
   sealed under a key derived from the operator's recovery root.
+- **A public zip is the one exception, and only on request.** Someone who can push
+  to a *public* repository may publish its default branch's files as a public zip
+  (the Archive tab's **Publish a zip**): anyone with its address can read it, for
+  good. A repository admin may also tick **Publish a new zip automatically**: from
+  then on, pushes to that repository publish the newest version's files with no
+  further click, until it is unticked. Only a version archived while the repository
+  was public is ever published, and only while it still is. The last word comes
+  inside the paid write, once the wallet is ready and just before anything is sent:
+  the zip's commit must be exactly the default branch that Gitea shows anyone, signed
+  in or not, at that moment. So a zip never holds anything that was not public right
+  then, whatever happened to the repository before. A version whose snapshot was taken
+  while the archiver saw the repository private (a job's look, the reconciler's, a
+  push's admission) is not even a candidate. Making the repository private turns the
+  automatic publication off at the archiver's next look (an admin turns it on again),
+  and unticking it stops one being prepared. A change during the upload itself (the
+  seconds it takes) is not seen. Zips are `git archive` of that commit with `export-subst` off (the repository's
+  other attributes, such as `export-ignore` or `ident`, still apply), at
+  most the segment size limit, and are paid from the owner's budget.
 - **Everything read is checked.** Manifests are signed (Ed25519) and verified at
   every read, by the archiver and by browsers. Every segment and piece is checked
   against the signed manifest. Autonomi nodes and WebRTC peers are trusted for

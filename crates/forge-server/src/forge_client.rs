@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use forge_archive::mirror::{safe_name_part, RemoteSource};
 use forge_archiver::forge_api::{
-    valid_uuid, ForgeApi, ForgeError, Permission, ReleaseAsset, RepoInfo,
+    valid_uuid, ForgeApi, ForgeError, Permission, PublicHead, ReleaseAsset, RepoInfo,
 };
 use serde_json::{json, Value};
 
@@ -408,6 +408,70 @@ impl ForgeApi for HttpForge {
             && r.text()
                 .await
                 .is_ok_and(|t| t.contains("working copy of this repository is missing"))
+    }
+
+    async fn public_head(&self, info: &RepoInfo) -> Result<Option<PublicHead>, ForgeError> {
+        // As an anonymous visitor: no credentials at all.
+        let anonymous = |path: String| {
+            let url = format!("{}/api/v1/repos/{}{path}", self.origin, info.full_name);
+            async move {
+                let r = self.http.get(url).send().await.map_err(unavailable)?;
+                match r.status().as_u16() {
+                    200 => Ok(Some(r.json::<Value>().await.map_err(unavailable)?)),
+                    401 | 403 | 404 => Ok(None),
+                    other => Err(ForgeError::Other(format!(
+                        "{}{path} returned {other}",
+                        info.full_name
+                    ))),
+                }
+            }
+        };
+        let default_of = |repo: &Value| {
+            repo.get("default_branch")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        // The repository, its default branch's tip, then the repository
+        // again: the tip read between two looks that agree (still readable,
+        // same default branch) is the default branch's at that time.
+        let Some(before) = anonymous(String::new()).await? else {
+            return Ok(None);
+        };
+        let branch = default_of(&before);
+        let path: String = branch
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                    char::from(b).to_string()
+                }
+                other => format!("%{other:02X}"),
+            })
+            .collect();
+        let tip = if branch.is_empty() {
+            None
+        } else {
+            anonymous(format!("/branches/{path}")).await?.and_then(|b| {
+                b.pointer("/commit/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        };
+        let Some(after) = anonymous(String::new()).await? else {
+            return Ok(None);
+        };
+        let now = default_of(&after);
+        Ok(Some(PublicHead {
+            id: after.get("id").and_then(Value::as_u64).unwrap_or_default(),
+            full_name: after
+                .get("full_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            // Changed between the looks: the tip read belongs to neither.
+            tip: tip.filter(|_| now == branch),
+            branch: now,
+        }))
     }
 
     fn git_source(&self, info: &RepoInfo) -> Result<RemoteSource, ForgeError> {

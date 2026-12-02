@@ -25,6 +25,10 @@ pub enum StoreError {
     /// Refused by policy (e.g. private plaintext).
     #[error("refused: {0}")]
     Refused(String),
+    /// Withdrawn by its caller just before it began: nothing was sent or
+    /// paid (see [`ImmutableStore::put_public_paid_if`]).
+    #[error("withdrawn: {0}")]
+    Withdrawn(String),
 }
 
 /// What one write cost its wallet: the payment token (atto, storage) and the
@@ -113,6 +117,28 @@ pub trait ImmutableStore: Send + Sync {
         async move { Ok((self.put_public(bytes).await?, Paid::default())) }
     }
 
+    /// [`Self::put_public_paid`], if `ready` still says so once everything
+    /// before the write is done (the wallet's own waits included): its
+    /// answer is the last thing before the write begins. An error from
+    /// `ready` is returned as is ([`StoreError::Withdrawn`]: the caller
+    /// withdrew it), with nothing sent or paid.
+    fn put_public_paid_if<R>(
+        &self,
+        bytes: Vec<u8>,
+        ready: R,
+    ) -> impl Future<Output = Result<(Digest, Paid), PaidError>> + Send
+    where
+        R: Future<Output = Result<(), StoreError>> + Send,
+    {
+        async move {
+            ready.await.map_err(|error| PaidError {
+                error,
+                paid: Paid::default(),
+            })?;
+            self.put_public_paid(bytes).await
+        }
+    }
+
     /// [`ImmutableStore::put_private`], reporting what it paid (also when it fails).
     fn put_private_paid(
         &self,
@@ -150,6 +176,18 @@ pub trait ImmutableStore: Send + Sync {
     /// The paying wallet's balances.
     fn balances(&self) -> impl Future<Output = Result<Balances, StoreError>> + Send {
         async { Err(StoreError::Refused("this store has no wallet".to_string())) }
+    }
+
+    /// Why spending is halted (a payment that did not finish cleanly), read
+    /// locally with no network call: `None` when it is not. Default: `None`.
+    fn spending_halt(&self) -> Option<String> {
+        None
+    }
+
+    /// Why this store pays nothing now, if it guards its spending and says
+    /// so (a halt, a floor or a ceiling reached). Default: `None`.
+    fn spend_refusal(&self) -> impl Future<Output = Option<String>> + Send {
+        async { None }
     }
 
     /// The caller has durably recorded what the paid writes since the last

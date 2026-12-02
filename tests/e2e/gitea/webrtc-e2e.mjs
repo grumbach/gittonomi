@@ -23,6 +23,10 @@
 //    Origin, and pages carry their security headers.
 // W7 the account page: upload limits saved through its form, then reset to
 //    the defaults, then sign-out; and no page of the run threw an error.
+// W8 the archive page's "Publish a zip" button: the public repository's
+//    files become one public zip on Autonomi, shown with its address; the
+//    same version is published once, a private repository never. With its
+//    "automatically" checkbox ticked, the next push gets a zip with no click.
 //
 // The instance lives in .local/test-runs/webrtc-e2e-<ts>/ and is stopped at
 // the end; on success it is removed (kept on failure, with --keep, or with
@@ -303,6 +307,97 @@ async function main() {
     const asks = await acct.page.waitForSelector('#account-page[data-state="signed-out"]', { timeout: 15_000 }).then(() => true).catch(() => false);
     check('W7 signing out from the account page goes home signed out, and the account page then asks to sign in', home && asks, `home signed out ${home}; account page signed out ${asks}`);
     await acct.ctx.close();
+
+    // ---------------------------------------------------------------- W8
+    // The archive page's "Publish a zip" button stores a public repository's
+    // files as one public zip on Autonomi and lists it with its address.
+    const zp = await signedIn(browser, 'alice');
+    const zpAuth = { authorization: `Bearer ${zp.session}` };
+    await zp.page.evaluate(() => {
+      location.hash = '#/alice/demo/archive';
+    });
+    // Who may do what, while the head is archived and has no zip yet: the
+    // owner publishes and switches (the page offers both); a reader neither
+    // (the panel shows, with neither control).
+    const reader = await signedIn(browser, 'bob');
+    const readerView = await (await fetchRetry(`${A}/api/repos/alice/demo/storage`, { headers: { authorization: `Bearer ${reader.session}` }, signal: AbortSignal.timeout(30_000) })).json();
+    const ownerView = await (await fetchRetry(`${A}/api/repos/alice/demo/storage`, { headers: zpAuth, signal: AbortSignal.timeout(30_000) })).json();
+    await reader.page.evaluate(() => {
+      location.hash = '#/alice/demo/archive';
+    });
+    const readerPanel = await reader.page.waitForSelector('#public-zip', { timeout: 60_000 }).then(() => true).catch(() => false);
+    const readerControls = await reader.page.evaluate(() => document.querySelectorAll('[data-action="public-zip"], [data-action="public-zip-auto"]').length);
+    await reader.ctx.close();
+    check('W8 before any zip: the owner may publish and switch automatic zips; a reader may not, and sees the panel with neither control', (ownerView.public_zips || []).length === 0 && ownerView.public_zip_head_eligible === true && ownerView.can_publish_zip === true && ownerView.can_set_zip_auto === true && readerView.can_publish_zip === false && readerView.can_set_zip_auto === false && readerPanel && readerControls === 0, `zips ${(ownerView.public_zips || []).length}; eligible ${ownerView.public_zip_head_eligible}; owner ${ownerView.can_publish_zip}/${ownerView.can_set_zip_auto}; reader ${readerView.can_publish_zip}/${readerView.can_set_zip_auto}, panel ${readerPanel}, ${readerControls} controls`);
+    const button = await zp.page.waitForSelector('button[data-action="public-zip"]', { timeout: 60_000 }).then(() => true).catch(() => false);
+    // The page is shown the zip as still being stored (its storage reads
+    // answered as if the worker were slow), so it surely polls; it is then
+    // left longer than its polling interval (its timer fires with nobody on
+    // the page), the worker's real answers come back, and on return the page
+    // must follow the request again by itself.
+    const storageUrl = `${A}/api/repos/alice/demo/storage`;
+    const slowWorker = async (route) => {
+      const res = await route.fetch();
+      const d = await res.json();
+      await route.fulfill({ response: res, json: { ...d, public_zips: [], public_zip_request: { version: d.version, last_error: null } } });
+    };
+    await zp.page.route(storageUrl, slowWorker);
+    if (button) await zp.page.click('button[data-action="public-zip"]');
+    const pendingSeen = await zp.page.waitForSelector('#public-zip-pending', { timeout: 30_000 }).then(() => true).catch(() => false);
+    await zp.page.evaluate(() => {
+      location.hash = '#/';
+    });
+    await sleep(4_000);
+    await zp.page.unroute(storageUrl, slowWorker);
+    await zp.page.evaluate(() => {
+      location.hash = '#/alice/demo/archive';
+    });
+    const shownAt = await zp.page.waitForSelector('#public-zip-address [data-text]', { timeout: 180_000 }).then((h) => h.getAttribute('data-text')).catch(() => null);
+    const zips = (await (await fetchRetry(`${A}/api/repos/alice/demo/storage`, { headers: zpAuth, signal: AbortSignal.timeout(30_000) })).json()).public_zips || [];
+    const z = zips[0] || {};
+    check('W8 "Publish a zip" stores the public repository\'s files as one public zip, shown with its address (the page left while it was being stored, and coming back)', button && pendingSeen && zips.length === 1 && /^[0-9a-f]{64}$/.test(z.address || '') && z.name === 'demo' && z.bytes > 0 && shownAt === z.address && z.download_url === null, `button ${button}; pending seen ${pendingSeen}; shown ${shownAt}; ${JSON.stringify(zips).slice(0, 300)}`);
+    const again = await fetchRetry(`${A}/api/repos/alice/demo/public-zip`, { method: 'POST', headers: zpAuth, signal: AbortSignal.timeout(30_000) });
+    const stale = await fetchRetry(`${A}/api/repos/alice/demo/public-zip`, { method: 'POST', headers: { ...zpAuth, 'content-type': 'application/json' }, body: JSON.stringify({ version: 999 }), signal: AbortSignal.timeout(30_000) });
+    const autoOdd = await fetchRetry(`${A}/api/repos/alice/demo/public-zip/auto`, { method: 'POST', headers: { ...zpAuth, 'content-type': 'application/json' }, body: JSON.stringify({ enabled: true, unexpected: 1 }), signal: AbortSignal.timeout(30_000) });
+    const misspelt = await fetchRetry(`${A}/api/repos/alice/demo/public-zip`, { method: 'POST', headers: { ...zpAuth, 'content-type': 'application/json' }, body: JSON.stringify({ versoin: 1 }), signal: AbortSignal.timeout(30_000) });
+    const untyped = await fetchRetry(`${A}/api/repos/alice/demo/public-zip`, { method: 'POST', headers: { ...zpAuth, 'content-type': 'text/plain' }, body: JSON.stringify({ version: 1 }), signal: AbortSignal.timeout(30_000) });
+    const privZip = await fetchRetry(`${A}/api/repos/alice/secret/public-zip`, { method: 'POST', headers: zpAuth, signal: AbortSignal.timeout(30_000) });
+    const anonZip = await fetchRetry(`${A}/api/repos/alice/demo/public-zip`, { method: 'POST', signal: AbortSignal.timeout(30_000) });
+    check('W8 the same version is published once (200); another version than the head is refused (409), and a body not sent as JSON or not exactly {version} (400); a private repository never (409); nobody signed out asks (401)', again.status === 200 && stale.status === 409 && untyped.status === 400 && misspelt.status === 400 && autoOdd.status === 400 && privZip.status === 409 && anonZip.status === 401, `again ${again.status}; stale ${stale.status}; untyped ${untyped.status}; misspelt ${misspelt.status}; auto with another field ${autoOdd.status}; private ${privZip.status}; signed out ${anonZip.status}`);
+    // The checkbox: ticked, every new version gets its own zip with no click;
+    // unticked, none.
+    const zipStorage = async () => {
+      try {
+        const res = await fetch(`${A}/api/repos/alice/demo/storage`, { headers: zpAuth, signal: AbortSignal.timeout(10_000) });
+        return await res.json();
+      } catch (e) {
+        return { error: String(e?.message || e) };
+      }
+    };
+    // Until `pred` holds or `secs` of wall-clock time have passed: the last answer.
+    const zipUntil = async (pred, secs) => {
+      const end = Date.now() + secs * 1000;
+      let d = await zipStorage();
+      while (!pred(d) && Date.now() < end) {
+        await sleep(1000);
+        d = await zipStorage();
+      }
+      return d;
+    };
+    await zp.page.click('input[data-action="public-zip-auto"]').catch(() => {});
+    const autoOn = await zipUntil((d) => d.public_zip_auto === true, 30);
+    const zipBase = autoOn.version;
+    const demoDir = path.join(fixtures, 'demo');
+    git(demoDir, ['commit', '-q', '--allow-empty', '-m', 'W8: a new version']);
+    git(demoDir, ['push', '-q', inst.pushUrl('alice/demo', 'alice'), 'HEAD:refs/heads/main']);
+    await inst.waitArchived('alice/demo', zipBase + 1);
+    const autoZipped = await zipUntil((d) => (d.public_zips || [])[0]?.version === zipBase + 1, 180);
+    check('W8 with "Publish a new zip automatically" ticked, the next push gets its own zip, with no click', autoOn.public_zip_auto === true && autoZipped.public_zips?.[0]?.version === zipBase + 1 && autoZipped.public_zips.length === 2, `auto ${autoOn.public_zip_auto}; v${zipBase} -> zips of ${(autoZipped.public_zips || []).map((x) => `v${x.version}`).join(', ')}`);
+    await zp.page.waitForSelector('input[data-action="public-zip-auto"]:checked', { timeout: 30_000 }).catch(() => {});
+    await zp.page.click('input[data-action="public-zip-auto"]').catch(() => {});
+    const autoOff = await zipUntil((d) => d.public_zip_auto === false, 30);
+    check('W8 unticked, automatic zips are off again', autoOff.public_zip_auto === false, `auto ${autoOff.public_zip_auto}`);
+    await zp.ctx.close();
     check('W7 no page of this run threw an uncaught error', pageErrors.length === 0, pageErrors.slice(0, 5).join(' | '));
   } finally {
     await browser.close();

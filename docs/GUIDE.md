@@ -59,6 +59,24 @@ the real archiver and a real local Autonomi network ([DEVELOPMENT.md](DEVELOPMEN
     serves it again.
   - On mainnet, `scripts/mainnet-recover.sh` does it from the backed-up root and
     cards ([MAINNET.md](MAINNET.md#recover-from-zero)).
+- **A public download of a public repository.** On the Archive tab, someone who can
+  push presses **Publish a zip**: the files of the archived default branch become one
+  public zip on Autonomi, shown with its address. Anyone downloads it by that address:
+  on mainnet, in a browser at `https://try.autonomi.com/#ADDRESS` (the page links
+  it), or with `ant file download ADDRESS -o NAME.zip`; on the local test network,
+  with `target/release/forge-cli download --address ADDRESS --out NAME.zip
+  --devnet-state-dir .local/forge/autonomi`. It is one upload, paid like a push, and
+  only when asked. A version is stored once. A repository admin can tick **Publish a
+  new zip automatically after every push, tag or release**: the newest archived
+  version then gets its zip with no click after each push (one paid upload each;
+  pushes close together share one). Only a version archived while the repository was
+  public is published, and only while it still is; making the repository private
+  turns the automatic zips off (the archiver looks every 30 s or so). A zip holds
+  only the commit that anyone, signed in or not, sees as the default branch when it is
+  uploaded. What was published stays public for good. When a zip will not be
+  published (too large, a version archived while private, the branch moved on), the
+  Archive tab says why. A version archived before this forge recorded visibility (an
+  instance set up with an older Gittonomi) cannot be published: push once more.
 - **Granularity.** Per repository, the most segments one archived version may list
   before a checkpoint (a bundle of the whole history) is written: 1 to 256, default
   256. Repository admins change it on the archive's *Settings* tab. It trades storage

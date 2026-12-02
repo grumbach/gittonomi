@@ -85,6 +85,91 @@ async fn a_public_round_trip_dedup_and_counters() {
     );
 }
 
+/// A conditional public write (`put_public_paid_if`, how public zips are
+/// stored) whose last check says no, or cannot answer, sends nothing, costs
+/// nothing (measured), and halts nothing; once it says yes, it is stored.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the local devnet (scripts/testnet-start.sh)"]
+async fn a_conditional_public_write_stopped_at_its_last_check_costs_nothing() {
+    let dir = fresh_dir("a-conditional-write");
+    let raw = store(Duration::from_secs(60)).await;
+    let guard = SpendGuard {
+        min_tokens_atto: 0,
+        min_gas_wei: 0,
+        halt_file: dir.join("spending-halted"),
+        max_tokens_atto: None,
+        max_gas_wei: None,
+        lease: None,
+    };
+    let guarded = raw.clone().with_spend_guard(guard.clone());
+    let wallet = || async {
+        raw.balances()
+            .await
+            .unwrap_or_else(|e| fail(&format!("balances: {e}")))
+    };
+    let start = wallet().await;
+    let puts = guarded.counters().snapshot().autonomi_puts;
+    for (label, answer) in [
+        (
+            "withdrawn",
+            StoreError::Withdrawn("no longer public".to_string()),
+        ),
+        (
+            "unavailable",
+            StoreError::Unavailable("the forge is down".to_string()),
+        ),
+    ] {
+        let ready = async { Err::<(), StoreError>(answer) };
+        match guarded
+            .put_public_paid_if(unique_bytes(4096, label), ready)
+            .await
+        {
+            Ok(_) => fail(&format!("{label}: written anyway")),
+            Err(e) => {
+                assert_eq!(e.paid, Paid::default(), "{label}: measured, nothing paid");
+                assert!(
+                    matches!(
+                        (&e.error, label),
+                        (StoreError::Withdrawn(_), "withdrawn")
+                            | (StoreError::Unavailable(_), "unavailable")
+                    ),
+                    "{label}: {}",
+                    e.error
+                );
+            }
+        }
+        assert!(!guard.halt_file.exists(), "{label}: no spending halt");
+    }
+    assert_eq!(
+        guarded.counters().snapshot().autonomi_puts,
+        puts,
+        "nothing sent"
+    );
+    assert_eq!(wallet().await, start, "nothing left the wallet");
+    // Yes: stored, paid and measured.
+    let bytes = unique_bytes(4096, "conditional-yes");
+    let (addr, paid) = guarded
+        .put_public_paid_if(bytes.clone(), async { Ok(()) })
+        .await
+        .unwrap_or_else(|e| fail(&format!("write: {}", e.error)));
+    // Paid, waiting for its record: the marker is a healthy write's crash
+    // guard, not a halt (health stays ok).
+    assert_eq!(guarded.spending_halt(), None, "a write awaiting its record");
+    guarded.payments_recorded();
+    assert!(paid.storage_atto > 0 && !paid.unmeasured, "{paid:?}");
+    let back = guarded
+        .get_public(addr)
+        .await
+        .unwrap_or_else(|e| fail(&format!("get: {e}")));
+    assert_eq!(back, bytes);
+    assert!(!guard.halt_file.exists());
+    assert_eq!(guarded.spending_halt(), None);
+    // A marker left on disk with nothing under way (an earlier run's): a halt.
+    std::fs::write(&guard.halt_file, "an earlier run stopped mid-payment")
+        .unwrap_or_else(|e| fail(&format!("{e}")));
+    assert!(guarded.spending_halt().is_some(), "reported as a halt");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the local devnet (scripts/testnet-start.sh)"]
 async fn a_private_uploads_must_be_sealed_and_do_not_converge_with_public() {

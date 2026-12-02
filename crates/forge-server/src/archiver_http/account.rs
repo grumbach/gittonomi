@@ -172,6 +172,18 @@ pub(super) async fn admission(
         }
     };
     let (full, private) = (info.full_name.as_str(), info.private);
+    // A change made while the repository is private: no snapshot taken
+    // across it becomes a public zip, and automatic zips stop. Unrecorded,
+    // the push is refused (a public zip could otherwise hold it).
+    if private {
+        if let Err(e) = svc
+            .archiver
+            .note_private(&svc.archiver.archive_id_for(info.id))
+        {
+            return Json(json!({ "ok": false, "reason": format!("the archive could not record the push ({e})") }))
+                .into_response();
+        }
+    }
     let owner = full.split('/').next().unwrap_or_default();
     let field = |name: &str| v.pointer(&format!("/needs/{name}")).and_then(Value::as_u64);
     let measures = [

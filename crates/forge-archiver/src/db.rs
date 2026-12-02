@@ -10,9 +10,11 @@ use std::sync::Mutex;
 use forge_core::digest::Digest;
 use forge_core::store::Paid;
 
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, Transaction};
+use serde_json::Value;
 
 use crate::payments::{Observed, PaidBy, PaymentRow};
+use crate::public_zip::{SnapshotSource, ZipProblem, PUBLIC_ZIP_AUTO_OUTBOX};
 
 /// DB failures (as text: rusqlite errors are not `Clone`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -188,6 +190,64 @@ CREATE TABLE IF NOT EXISTS artifacts (
   archived_at INTEGER NOT NULL,
   draft INTEGER,
   PRIMARY KEY (archive_id, uuid)
+);
+-- Public zips of public repositories (crate::public_zip): one per archived
+-- version asked for, stored on Autonomi as a public file.
+CREATE TABLE IF NOT EXISTS public_zips (
+  archive_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  commit_oid TEXT NOT NULL,
+  name TEXT NOT NULL,
+  address TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  published_at INTEGER NOT NULL,
+  PRIMARY KEY (archive_id, version)
+);
+-- Archives whose new versions get a public zip (a repository admin turned
+-- it on; still only while the repository is public).
+CREATE TABLE IF NOT EXISTS public_zip_auto (
+  archive_id TEXT PRIMARY KEY,
+  set_by TEXT NOT NULL,
+  set_at INTEGER NOT NULL
+);
+-- What the archive's current job (generation `gen`) took its snapshot
+-- from: 1 a repository public all along, 0 one seen private, 2 an interim
+-- version (it keeps the previous head: never published by itself).
+CREATE TABLE IF NOT EXISTS snapshot_public (
+  archive_id TEXT PRIMARY KEY,
+  gen INTEGER NOT NULL,
+  public INTEGER NOT NULL
+);
+-- How many times the repository was seen private (a job's look, the
+-- reconciler's, a push's admission): a snapshot across a change of it is
+-- never published.
+CREATE TABLE IF NOT EXISTS private_seen (
+  archive_id TEXT PRIMARY KEY,
+  times INTEGER NOT NULL
+);
+-- Versions archived from a snapshot taken while the repository was public:
+-- the only ones a public zip may hold.
+CREATE TABLE IF NOT EXISTS public_versions (
+  archive_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  PRIMARY KEY (archive_id, version)
+);
+-- Archives whose public zip keeps failing (it is retried): since when, and
+-- the latest reason (health; kept across restarts).
+CREATE TABLE IF NOT EXISTS public_zip_failing (
+  archive_id TEXT PRIMARY KEY,
+  since INTEGER NOT NULL,
+  reason TEXT NOT NULL
+);
+-- Why the last public zip asked for was not published (it will not be:
+-- too large, a private version...); cleared when one is.
+CREATE TABLE IF NOT EXISTS public_zip_problems (
+  archive_id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  permanent INTEGER NOT NULL
 );
 ";
 
@@ -515,8 +575,12 @@ pub struct Commit<'a> {
     pub segment: Option<(&'a str, &'a str, u64, SegmentRow)>,
     /// Whether the new segment is a checkpoint (replaces the segment list).
     pub checkpoint: bool,
-    /// Outbox rows `(kind, payload)`.
+    /// Outbox rows `(kind, payload)`. A `public-zip-auto` row replaces the
+    /// archive's waiting one, if any: one waits per archive.
     pub outbox: Vec<(String, String)>,
+    /// The snapshot was taken while the repository was public: a public
+    /// zip may hold this version.
+    pub public_source: bool,
     /// Unix seconds.
     pub now: u64,
 }
@@ -541,10 +605,69 @@ pub struct OutboxRow {
     pub id: i64,
     /// Archive.
     pub archive_id: String,
-    /// `pointer` or `status`.
+    /// `pointer`, `public-zip`, `public-zip-auto` or `status`.
     pub kind: String,
     /// JSON payload.
     pub payload: String,
+}
+
+/// A public zip of an archived version ([`crate::public_zip`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicZipRow {
+    /// Archive version whose default branch it holds.
+    pub version: u64,
+    /// The commit whose files it holds.
+    pub commit: String,
+    /// Its folder (and file) name.
+    pub name: String,
+    /// Its public address on Autonomi (hex).
+    pub address: String,
+    /// Its size.
+    pub bytes: u64,
+    /// Its SHA-256 (hex).
+    pub sha256: String,
+    /// When it was stored (Unix seconds).
+    pub published_at: u64,
+}
+
+/// Queue `payload` as `archive_id`'s waiting row of `kind`, replacing the
+/// waiting one unless it names the same or a newer version: `true` when
+/// queued or replaced.
+fn queue_newer(
+    tx: &Transaction<'_>,
+    archive_id: &str,
+    kind: &str,
+    payload: &str,
+) -> Result<bool, rusqlite::Error> {
+    let version = |p: &str| {
+        serde_json::from_str::<Value>(p)
+            .ok()
+            .and_then(|v| v.get("version").and_then(Value::as_u64))
+    };
+    let waiting: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM outbox WHERE archive_id = ?1 AND kind = ?2 AND state = 'pending'
+             ORDER BY id DESC LIMIT 1",
+            params![archive_id, kind],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match waiting {
+        Some(w) if version(&w) >= version(payload) => Ok(false),
+        Some(_) => tx
+            .execute(
+                "UPDATE outbox SET payload = ?3, attempts = 0, next_attempt_at = 0, last_error = NULL
+                 WHERE archive_id = ?1 AND kind = ?2 AND state = 'pending'",
+                params![archive_id, kind, payload],
+            )
+            .map(|_| true),
+        None => tx
+            .execute(
+                "INSERT INTO outbox (archive_id, kind, payload) VALUES (?1, ?2, ?3)",
+                params![archive_id, kind, payload],
+            )
+            .map(|_| true),
+    }
 }
 
 /// The database handle.
@@ -1258,6 +1381,383 @@ impl Db {
         })
     }
 
+    /// `archive_id`'s public zip of `version`, if one was stored.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn public_zip(
+        &self,
+        archive_id: &str,
+        version: u64,
+    ) -> Result<Option<PublicZipRow>, DbError> {
+        Ok(self
+            .public_zips(archive_id)?
+            .into_iter()
+            .find(|z| z.version == version))
+    }
+
+    /// `archive_id`'s public zips, newest version first.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn public_zips(&self, archive_id: &str) -> Result<Vec<PublicZipRow>, DbError> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT version, commit_oid, name, address, bytes, sha256, published_at
+                 FROM public_zips WHERE archive_id = ?1 ORDER BY version DESC",
+            )?;
+            let rows = st.query_map(params![archive_id], |r| {
+                Ok(PublicZipRow {
+                    version: u(r.get(0)?),
+                    commit: r.get(1)?,
+                    name: r.get(2)?,
+                    address: r.get(3)?,
+                    bytes: u(r.get(4)?),
+                    sha256: r.get(5)?,
+                    published_at: u(r.get(6)?),
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Record a stored public zip.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn insert_public_zip(&self, archive_id: &str, z: &PublicZipRow) -> Result<(), DbError> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO public_zips
+                   (archive_id, version, commit_oid, name, address, bytes, sha256, published_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    archive_id,
+                    i(z.version),
+                    z.commit,
+                    z.name,
+                    z.address,
+                    i(z.bytes),
+                    z.sha256,
+                    i(z.published_at)
+                ],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Whether every new version of `archive_id` gets a public zip.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn public_zip_auto(&self, archive_id: &str) -> Result<bool, DbError> {
+        self.with(|c| {
+            c.prepare("SELECT 1 FROM public_zip_auto WHERE archive_id = ?1")?
+                .exists(params![archive_id])
+        })
+    }
+
+    /// Queue an outbox row of `kind` for `archive_id`, or give the pending
+    /// one `payload` instead (due now) unless it names the same or a newer
+    /// version: one waits per archive. `true` when queued or replaced.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn enqueue_replacing(
+        &self,
+        archive_id: &str,
+        kind: &str,
+        payload: &str,
+    ) -> Result<bool, DbError> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let queued = queue_newer(&tx, archive_id, kind, payload)?;
+            tx.commit()?;
+            Ok(queued)
+        })
+    }
+
+    /// Turn automatic public zips of `archive_id` on (by `login`, queueing
+    /// the head's zip if it is a candidate and has none, unless a newer one
+    /// waits) or off (dropping the one waiting), in one transaction: no other
+    /// change of the switch, its row or the head comes in between. `true`
+    /// when the head's zip was queued.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn switch_public_zip_auto(
+        &self,
+        archive_id: &str,
+        on: bool,
+        login: &str,
+        now: u64,
+    ) -> Result<bool, DbError> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let queued = if on {
+                tx.execute(
+                    "INSERT OR REPLACE INTO public_zip_auto (archive_id, set_by, set_at) VALUES (?1, ?2, ?3)",
+                    params![archive_id, login, i(now)],
+                )?;
+                // The head as of this transaction: a commit cannot slip in
+                // between reading it and turning the switch on.
+                let head: i64 = tx
+                    .query_row(
+                        "SELECT head_version FROM archives WHERE archive_id = ?1",
+                        params![archive_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0);
+                let zipped = tx
+                    .prepare("SELECT 1 FROM public_zips WHERE archive_id = ?1 AND version = ?2")?
+                    .exists(params![archive_id, head])?;
+                let eligible = tx
+                    .prepare("SELECT 1 FROM public_versions WHERE archive_id = ?1 AND version = ?2")?
+                    .exists(params![archive_id, head])?;
+                // Refused for good already (too large...): not built again.
+                let refused = tx
+                    .prepare(
+                        "SELECT 1 FROM public_zip_problems
+                         WHERE archive_id = ?1 AND version = ?2 AND permanent = 1",
+                    )?
+                    .exists(params![archive_id, head])?;
+                if head > 0 && !zipped && eligible && !refused {
+                    let payload = format!("{{\"version\":{head}}}");
+                    queue_newer(&tx, archive_id, PUBLIC_ZIP_AUTO_OUTBOX, &payload)?
+                } else {
+                    false
+                }
+            } else {
+                tx.execute(
+                    "DELETE FROM public_zip_auto WHERE archive_id = ?1",
+                    params![archive_id],
+                )?;
+                tx.execute(
+                    "UPDATE outbox SET state = 'done' WHERE archive_id = ?1 AND kind = ?2 AND state = 'pending'",
+                    params![archive_id, PUBLIC_ZIP_AUTO_OUTBOX],
+                )?;
+                false
+            };
+            tx.commit()?;
+            Ok(queued)
+        })
+    }
+
+    /// Whether the reservation `id` is still held (a stale one may have been
+    /// released).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn reservation_held(&self, id: i64) -> Result<bool, DbError> {
+        self.with(|c| {
+            c.prepare("SELECT 1 FROM reservations WHERE id = ?1")?
+                .exists(params![id])
+        })
+    }
+
+    /// Record that `archive_id`'s public zip failed (`Some(reason)`; since
+    /// when is kept from the first failure) or no longer does (`None`).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn set_public_zip_failing(
+        &self,
+        archive_id: &str,
+        reason: Option<&str>,
+        now: u64,
+    ) -> Result<(), DbError> {
+        self.with(|c| {
+            match reason {
+                Some(why) => c.execute(
+                    "INSERT INTO public_zip_failing (archive_id, since, reason) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(archive_id) DO UPDATE SET reason = ?3",
+                    params![archive_id, i(now), why],
+                ),
+                None => c.execute(
+                    "DELETE FROM public_zip_failing WHERE archive_id = ?1",
+                    params![archive_id],
+                ),
+            }
+            .map(|_| ())
+        })
+    }
+
+    /// Archives whose public zip keeps failing: archive id, since when, the
+    /// latest reason.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn public_zips_failing(&self) -> Result<Vec<(String, u64, String)>, DbError> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT archive_id, since, reason FROM public_zip_failing ORDER BY since",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, u(r.get(1)?), r.get(2)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// The newest pending outbox row of one of `kinds` for `archive_id`: its
+    /// payload and last error.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn pending_of(
+        &self,
+        archive_id: &str,
+        kinds: &[&str],
+    ) -> Result<Option<(String, Option<String>)>, DbError> {
+        let mut found: Option<(i64, String, Option<String>)> = None;
+        for kind in kinds {
+            let row = self.with(|c| {
+                c.query_row(
+                    "SELECT id, payload, last_error FROM outbox
+                     WHERE archive_id = ?1 AND kind = ?2 AND state = 'pending' ORDER BY id DESC LIMIT 1",
+                    params![archive_id, kind],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+            })?;
+            if let Some(r) = row {
+                if found.as_ref().is_none_or(|f| r.0 > f.0) {
+                    found = Some(r);
+                }
+            }
+        }
+        Ok(found.map(|(_, p, e)| (p, e)))
+    }
+
+    /// Record what `archive_id`'s job of generation `gen` took its snapshot
+    /// from ([`SnapshotSource`]).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn set_snapshot_source(
+        &self,
+        archive_id: &str,
+        gen: u64,
+        source: SnapshotSource,
+    ) -> Result<(), DbError> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO snapshot_public (archive_id, gen, public) VALUES (?1, ?2, ?3)",
+                params![archive_id, i(gen), source.code()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// What `archive_id`'s job of generation `gen` took its snapshot from
+    /// (private when not recorded).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn snapshot_source(&self, archive_id: &str, gen: u64) -> Result<SnapshotSource, DbError> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT public FROM snapshot_public WHERE archive_id = ?1 AND gen = ?2",
+                params![archive_id, i(gen)],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+        })
+        .map(|code| code.map_or(SnapshotSource::Private, SnapshotSource::from_code))
+    }
+
+    /// Count one more time `archive_id`'s repository was seen private.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn note_private(&self, archive_id: &str) -> Result<(), DbError> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO private_seen (archive_id, times) VALUES (?1, 1)
+                 ON CONFLICT(archive_id) DO UPDATE SET times = times + 1",
+                params![archive_id],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// How many times `archive_id`'s repository was seen private.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn private_seen(&self, archive_id: &str) -> Result<u64, DbError> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT times FROM private_seen WHERE archive_id = ?1",
+                params![archive_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+        })
+        .map(|t| t.map_or(0, u))
+    }
+
+    /// Whether `archive_id`'s `version` was archived while the repository
+    /// was public.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn version_public(&self, archive_id: &str, version: u64) -> Result<bool, DbError> {
+        self.with(|c| {
+            c.prepare("SELECT 1 FROM public_versions WHERE archive_id = ?1 AND version = ?2")?
+                .exists(params![archive_id, i(version)])
+        })
+    }
+
+    /// Why `archive_id`'s last public zip asked for was not published.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn public_zip_problem(&self, archive_id: &str) -> Result<Option<ZipProblem>, DbError> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT version, reason, at, permanent FROM public_zip_problems WHERE archive_id = ?1",
+                params![archive_id],
+                |r| {
+                    Ok(ZipProblem {
+                        version: u(r.get(0)?),
+                        reason: r.get(1)?,
+                        at: u(r.get(2)?),
+                        permanent: r.get::<_, i64>(3)? != 0,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Record why `archive_id`'s public zip of `version` is not published
+    /// (`None`: clear it, one was); `permanent`: asking again for that
+    /// version cannot help.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn set_public_zip_problem(
+        &self,
+        archive_id: &str,
+        problem: Option<(u64, &str, bool)>,
+        now: u64,
+    ) -> Result<(), DbError> {
+        self.with(|c| {
+            match problem {
+                Some((version, reason, permanent)) => c.execute(
+                    "INSERT OR REPLACE INTO public_zip_problems (archive_id, version, reason, at, permanent)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![archive_id, i(version), reason, i(now), i64::from(permanent)],
+                ),
+                None => c.execute(
+                    "DELETE FROM public_zip_problems WHERE archive_id = ?1",
+                    params![archive_id],
+                ),
+            }
+            .map(|_| ())
+        })
+    }
+
     pub fn archive_ids(&self) -> Result<Vec<String>, DbError> {
         self.with(|c| {
             let mut st = c.prepare("SELECT archive_id FROM archives ORDER BY archive_id")?;
@@ -1547,9 +2047,11 @@ impl Db {
                 // A stopped archive (its repository deleted, or frozen) takes
                 // nothing more: its reservations go once nothing of it waits
                 // to be published, whatever its generations.
+                // A public zip is paid apart (nothing is reserved for it at
+                // admission): one waiting holds no push's reservation.
                 "DELETE FROM reservations WHERE NOT EXISTS
                    (SELECT 1 FROM outbox o WHERE o.archive_id = reservations.archive_id
-                     AND o.state = 'pending')
+                     AND o.state = 'pending' AND o.kind NOT IN ('public-zip', 'public-zip-auto'))
                    AND (EXISTS
                      (SELECT 1 FROM archives a WHERE a.archive_id = reservations.archive_id
                        AND a.state <> 'active')
@@ -2047,9 +2549,32 @@ impl Db {
                 params![c.archive_id, i(c.version), bytes, count, i64::from(c.checkpoint)],
             )?;
             for (kind, payload) in &c.outbox {
+                if kind == PUBLIC_ZIP_AUTO_OUTBOX {
+                    // Only while the switch is on, read in this transaction.
+                    let on = tx
+                        .prepare("SELECT 1 FROM public_zip_auto WHERE archive_id = ?1")?
+                        .exists(params![c.archive_id])?;
+                    if !on {
+                        continue;
+                    }
+                    let replaced = tx.execute(
+                        "UPDATE outbox SET payload = ?3, attempts = 0, next_attempt_at = 0, last_error = NULL
+                         WHERE archive_id = ?1 AND kind = ?2 AND state = 'pending'",
+                        params![c.archive_id, kind, payload],
+                    )?;
+                    if replaced > 0 {
+                        continue;
+                    }
+                }
                 tx.execute(
                     "INSERT INTO outbox (archive_id, kind, payload) VALUES (?1, ?2, ?3)",
                     params![c.archive_id, kind, payload],
+                )?;
+            }
+            if c.public_source {
+                tx.execute(
+                    "INSERT OR IGNORE INTO public_versions (archive_id, version) VALUES (?1, ?2)",
+                    params![c.archive_id, i(c.version)],
                 )?;
             }
             tx.execute(
@@ -2209,17 +2734,27 @@ impl Db {
     ///
     /// # Errors
     /// SQLite errors.
-    pub fn outbox_result(&self, id: i64, error: Option<&str>, now: u64) -> Result<(), DbError> {
+    /// Only while the row still holds `payload`, the one processed: one
+    /// given another meanwhile (an automatic public zip replaced by a newer
+    /// version's) stays pending as it is.
+    pub fn outbox_result(
+        &self,
+        id: i64,
+        payload: &str,
+        error: Option<&str>,
+        now: u64,
+    ) -> Result<(), DbError> {
         self.with(|c| {
             match error {
                 None => c.execute(
-                    "UPDATE outbox SET state = 'done', last_error = NULL WHERE id = ?1",
-                    params![id],
+                    "UPDATE outbox SET state = 'done', last_error = NULL WHERE id = ?1 AND payload = ?2",
+                    params![id, payload],
                 ),
                 Some(e) => c.execute(
                     "UPDATE outbox SET attempts = attempts + 1, last_error = ?2,
-                            next_attempt_at = ?3 + MIN(300, (1 << MIN(attempts, 8))) WHERE id = ?1",
-                    params![id, public_error(e), i(now)],
+                            next_attempt_at = ?3 + MIN(300, (1 << MIN(attempts, 8)))
+                     WHERE id = ?1 AND payload = ?4",
+                    params![id, public_error(e), i(now), payload],
                 ),
             }
             .map(|_| ())

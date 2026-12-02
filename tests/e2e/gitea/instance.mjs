@@ -181,12 +181,14 @@ export class Instance {
 
   /** Archive status as `auth` sees it (anonymous by default). */
   async status(full, auth) {
-    const r = await fetchRetry(`${this.archiver}/api/repos/${full}`, { headers: auth ? { authorization: auth } : {} }).catch(() => null);
+    const r = await fetchRetry(`${this.archiver}/api/repos/${full}`, { headers: auth ? { authorization: auth } : {}, signal: AbortSignal.timeout(10_000) }).catch(() => null);
     return r?.ok ? r.json() : null;
   }
 
   async waitArchived(full, minVersion, auth, secs = 120) {
-    for (let i = 0; i < secs; i++) {
+    // Wall-clock: each read is bounded too (status()).
+    const end = Date.now() + secs * 1000;
+    while (Date.now() < end) {
       const st = await this.status(full, auth);
       if (st && st.head_version >= minVersion && st.change_gen <= st.clean_gen && !st.last_error) return st;
       await sleep(1000);

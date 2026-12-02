@@ -355,6 +355,8 @@ details.raw pre { margin-top: 8px; }
 .storage-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sgroup { padding: 16px; border-top: 1px solid var(--border-muted); min-width: 0; }
 .sgroup[data-kind="durable"] { grid-column: 1 / -1; border-top: 0; }
+.sgroup[data-kind="public"] { grid-column: 1 / -1; }
+.zip-auto { display: flex; align-items: center; gap: 8px; margin: 14px 0 2px; font-size: 14px; cursor: pointer; }
 .sgroup[data-kind="metadata"] { border-left: 1px solid var(--border-muted); }
 .Box-body.alerts + .storage-groups .sgroup[data-kind="durable"] { border-top: 1px solid var(--border-muted); }
 .Box-body.alerts .flash:last-child { margin-bottom: 0; }

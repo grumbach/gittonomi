@@ -456,6 +456,70 @@ async fn a_change_larger_than_one_segment_is_archived_in_parts() {
     assert!(st.last_error.is_none(), "{:?}", st.last_error);
 }
 
+/// With automatic public zips on, a change archived in parts gives no zip
+/// of an interim version (it keeps the previous head), and the switch stays
+/// on: only the change itself is a candidate.
+#[tokio::test]
+async fn interim_versions_get_no_public_zip() {
+    let rig = Rig::plaintext_with_budget("pg7z", SMALL_BUDGET);
+    let src = Src::new("pg7z");
+    rig.forge.add(58, "alice/demo", false, &src.dir);
+    let aid = rig
+        .archiver
+        .set_policy(58, &policy(MAX_SEGMENTS))
+        .unwrap_or_else(|e| fail(&format!("{e}")));
+    assert_eq!(run(&rig, &aid).await, vec![1]);
+    let drain = || async {
+        rig.archiver
+            .process_outbox()
+            .await
+            .unwrap_or_else(|e| fail(&format!("{e}")));
+        rig.archiver
+            .process_public_zips()
+            .await
+            .unwrap_or_else(|e| fail(&format!("{e}")));
+    };
+    rig.archiver
+        .set_public_zip_auto(&aid, true, "alice")
+        .unwrap_or_else(|e| fail(&format!("{e}")));
+    drain().await;
+    for n in 0..6u32 {
+        blob_commit(&src, &format!("big{n}"), 1, 100 + n);
+    }
+    let versions = push(&rig, 58, &aid).await;
+    assert!(versions.len() >= 2, "parts, then the change: {versions:?}");
+    drain().await;
+    let zipped: Vec<u64> = rig
+        .archiver
+        .public_zips(&aid)
+        .unwrap_or_else(|e| fail(&format!("{e}")))
+        .iter()
+        .map(|z| z.version)
+        .collect();
+    let last = versions.last().copied().unwrap_or(0);
+    for v in versions.iter().take(versions.len() - 1) {
+        assert!(!zipped.contains(v), "interim v{v} has no zip: {zipped:?}");
+        assert!(!rig
+            .archiver
+            .version_public(&aid, *v)
+            .unwrap_or_else(|e| fail(&format!("{e}"))));
+    }
+    assert!(rig
+        .archiver
+        .public_zip_auto(&aid)
+        .unwrap_or_else(|e| fail(&format!("{e}"))));
+    // The change itself was the candidate: a zip, or (its files are over
+    // the size limit here) the reason it has none.
+    let problem = rig
+        .archiver
+        .public_zip_problem(&aid)
+        .unwrap_or_else(|e| fail(&format!("{e}")));
+    assert!(
+        zipped.contains(&last) || problem.is_some_and(|p| p.version == last),
+        "v{last}: zips {zipped:?}"
+    );
+}
+
 /// At the segment target, a checkpoint over the cap becomes a
 /// compaction of the leading segments that fit (an interim version), so the
 /// target holds while the complete history fits in that many segments.

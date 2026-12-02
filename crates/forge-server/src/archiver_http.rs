@@ -17,20 +17,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use forge_archiver::forge_api::{ForgeApi, ForgeError, Permission};
+use forge_archiver::public_zip::try_link;
 use forge_archiver::{ArchiveState, Archiver, ArchiverError, Hooks};
 use forge_autonomi::store::AutonomiStore;
 use forge_core::digest::Digest;
 use forge_core::envelope::Opened;
 use forge_core::manifest::SegmentDesc;
 use forge_core::pieces::piece_len;
+use forge_core::store::ImmutableStore;
 use forge_core::ticket::{verify_ticket, Role, TicketClaims, MAX_TTL_SECS};
 use forge_core::webhook::{
     verify_hook_request, HookError, HookHeaders, ReplayGuard, HOOK_MAX_SKEW_SECS,
@@ -129,6 +134,8 @@ pub struct Service {
     /// Signalled after every worker pass, so `wait` does not poll the database.
     versions: Notify,
     wake: Notify,
+    /// Wakes the public zip worker (a zip asked for).
+    zip_wake: Notify,
     jobs: Semaphore,
     last_run: Mutex<HashMap<Digest, Instant>>,
     egress: Mutex<(Instant, u64)>,
@@ -384,6 +391,7 @@ impl Service {
             waiters: Arc::new(Semaphore::new(MAX_WAITERS)),
             versions: Notify::new(),
             wake: Notify::new(),
+            zip_wake: Notify::new(),
             jobs: Semaphore::new(2),
             last_run: Mutex::new(HashMap::new()),
             egress: Mutex::new((Instant::now(), 0)),
@@ -401,6 +409,7 @@ impl Service {
     /// start it again after 2 s, so the archiver never stays up without
     /// archiving. The heartbeat in the status API shows the restarts.
     pub async fn supervise_worker(self: Arc<Self>) {
+        tokio::spawn(Arc::clone(&self).supervise_zip_worker());
         loop {
             let run = tokio::spawn(Arc::clone(&self).run_worker()).await;
             self.worker_restarts.fetch_add(1, Ordering::Relaxed);
@@ -408,6 +417,31 @@ impl Service {
                 Ok(()) => tracing::error!("archive worker returned; restarting it in 2 s"),
                 Err(e) => tracing::error!("archive worker stopped ({e}); restarting it in 2 s"),
             }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// Public zips have a worker of their own (each may take minutes to
+    /// build and store): never in front of what makes pushes durable. It
+    /// wakes on a request and every 2 s, and is started again if it stops.
+    async fn supervise_zip_worker(self: Arc<Self>) {
+        loop {
+            let svc = Arc::clone(&self);
+            let run = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = svc.zip_wake.notified() => {}
+                        () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                    if let Err(e) = svc.archiver.process_public_zips().await {
+                        tracing::warn!("public zips: {e}");
+                    }
+                }
+            })
+            .await;
+            // It only ever ends by stopping (a panic in a pass).
+            let Err(e) = run;
+            tracing::error!("public zip worker stopped ({e}); restarting it in 2 s");
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
@@ -786,6 +820,11 @@ pub fn router(svc: Shared) -> Router {
         .route("/api/repos/{owner}/{repo}", get(repo_status))
         .route("/api/repos/{owner}/{repo}/manifest", get(manifest))
         .route("/api/repos/{owner}/{repo}/storage", get(storage))
+        .route("/api/repos/{owner}/{repo}/public-zip", post(public_zip))
+        .route(
+            "/api/repos/{owner}/{repo}/public-zip/auto",
+            post(public_zip_auto),
+        )
         .route(
             "/api/repos/{owner}/{repo}/settings",
             get(settings::get_settings),
@@ -920,7 +959,8 @@ async fn static_file(uri: Uri) -> Response {
 /// names: anyone may ask). `status` is `ok`, or `degraded` with `problems` in
 /// words: archives with an error, frozen ones, a push waiting more than 10
 /// minutes to be archived, a recovery Pointer more than 10 minutes behind
-/// its head, or a worker pass that has run for 30 minutes.
+/// its head, a worker pass that has run for 30 minutes, release attachments
+/// or public zips failing to be stored for a minute.
 async fn health(State(svc): State<Shared>) -> Response {
     let now = now_secs();
     let ids = svc.archiver.archive_ids().unwrap_or_default();
@@ -1012,6 +1052,27 @@ async fn health(State(svc): State<Shared>) -> Response {
             ));
         }
     }
+    // A spending halt stops every paid write (pushes included) until the
+    // operator lifts it: reported for as long as it lasts, whatever set it.
+    // (A fixed reason: anyone may ask, and the halt's own words name files
+    // and amounts; the operator reads them with ./run.sh status.)
+    if svc.archiver.store().spending_halt().is_some() {
+        problems.push(
+            "spending is halted: no paid write until the operator has checked the wallet and lifted it (./run.sh status says why)".to_string(),
+        );
+    }
+    // Public zips whose upload keeps failing (they are retried), reported
+    // once it lasts a minute.
+    let zips_failing = svc.archiver.public_zip_failures();
+    if let Some((_, since, _)) = zips_failing.iter().min_by_key(|(_, since, _)| *since) {
+        let for_secs = now.saturating_sub(*since);
+        if for_secs >= 60 {
+            problems.push(format!(
+                "public zips of {} archive(s) are not being stored (for {for_secs} s; the archiver's log says why)",
+                zips_failing.len()
+            ));
+        }
+    }
     let c = svc.archiver.store().counters().snapshot();
     Json(json!({
         "status": if problems.is_empty() { "ok" } else { "degraded" },
@@ -1022,6 +1083,7 @@ async fn health(State(svc): State<Shared>) -> Response {
         "release_attachments": artifacts,
         "attachments_unlisted_secs": records_behind,
         "attachments_failing": failing.len(),
+        "public_zips_failing": zips_failing.len(),
         "worker": { "last_pass_ended_secs_ago": if ended > 0 { Some(now.saturating_sub(ended)) } else { None }, "busy_for_secs": busy_for },
         "autonomi": c,
     }))
@@ -1094,6 +1156,13 @@ async fn storage(
     let Ok(st) = svc.archiver.archive_state(&aid) else {
         return err(StatusCode::NOT_FOUND, "not archived yet");
     };
+    let signed_in = svc
+        .session(&headers)
+        .is_some_and(|(_, s)| !s.login.is_empty());
+    // What waits, read before what is done: a zip finished in between shows
+    // as done (or as both), never as neither.
+    let zip_waiting = svc.archiver.public_zip_request(&aid).ok().flatten();
+    let zips_done = svc.archiver.public_zips(&aid).unwrap_or_default();
     let private = st.visibility.as_deref() == Some("private");
     // A draft release's attachments are listed (and counted) only for those
     // the forge shows drafts to: who can write to the repository.
@@ -1153,6 +1222,28 @@ async fn storage(
                 "address": p, "targets_version": st.discoverable_version,
             })),
         },
+        // Public zips of the repository's files (asked for on the archive
+        // page), which anyone can download by address: newest first.
+        "public_zips": zips_done.iter().map(|z| json!({
+            "version": z.version, "commit": z.commit, "name": z.name, "address": z.address,
+            "bytes": z.bytes, "sha256": z.sha256, "published_at": z.published_at,
+            // The public network's browser download page (none on a local devnet).
+            "download_url": svc.cfg.mainnet.then(|| try_link(&z.address)),
+        })).collect::<Vec<_>>(),
+        // Whether new versions get a public zip (while it is public).
+        "public_zip_auto": svc.archiver.public_zip_auto(&aid).unwrap_or(false),
+        // A zip waiting to be stored (its version; null: the head), and why
+        // its last try failed.
+        "public_zip_request": zip_waiting.map(|r| json!({ "version": r.version, "last_error": r.last_error })),
+        // Why the last zip asked for was not published, and will not be.
+        "public_zip_problem": svc.archiver.public_zip_problem(&aid).ok().flatten().map(|p| json!({ "version": p.version, "reason": p.reason, "at": p.at, "permanent": p.permanent })),
+        // Whether the head was archived while the repository was public
+        // (only such a version is published).
+        "public_zip_head_eligible": svc.archiver.version_public(&aid, st.head_version).unwrap_or(false),
+        // What this caller may do here (signed in to these pages): publish
+        // (who can push), turn automatic zips on or off (admins).
+        "can_publish_zip": signed_in && permission >= Permission::Write,
+        "can_set_zip_auto": signed_in && permission == Permission::Admin,
         "hot_cache": {
             "disposable": true,
             "manifest_cached": manifest_cached,
@@ -1197,6 +1288,190 @@ async fn storage(
         "archiver_started_at": svc.started_at,
     }))
     .into_response()
+}
+
+/// Body of `POST .../public-zip` (optional): the version the page showed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZipAsk {
+    version: u64,
+}
+
+/// Ask for a public zip of a public repository's archived default branch, at
+/// the archived head (`{"version": N}`: only if that is still the head): one
+/// paid public upload (charged like its pushes), queued and stored by the
+/// worker a moment later; `GET .../storage` lists it with its address. Only
+/// a sign-in to these pages by someone who can push asks for one, and only
+/// for a version archived while the repository was public.
+async fn public_zip(
+    State(svc): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // No body: the head. A body must be JSON, said so: `{"version": N}`.
+    let json_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
+    let asked = if body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<ZipAsk>(&body) {
+            Ok(b) if json_type => Some(b.version),
+            _ => {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "send {\"version\": N} as application/json, or no body",
+                )
+            }
+        }
+    };
+    let Some((_, session)) = svc.session(&headers) else {
+        return err(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    if session.login.is_empty() {
+        return err(
+            StatusCode::FORBIDDEN,
+            "a public zip is asked for only from a sign-in to the archive's pages",
+        );
+    }
+    let repo = match svc
+        .forge
+        .repo_for_caller(Some(&session.forge_token), &owner, &name)
+        .await
+    {
+        Ok(r) if r.permission >= Permission::Write => r,
+        Ok(r) if r.permission >= Permission::Read => {
+            return err(
+                StatusCode::FORBIDDEN,
+                "only those who can push to the repository publish it",
+            )
+        }
+        Ok(_) | Err(ForgeError::NotFound) => return err(StatusCode::NOT_FOUND, "not found"),
+        // The forge no longer takes this sign-in's token: sign in again.
+        Err(ForgeError::Unauthorized) => return err(StatusCode::UNAUTHORIZED, "sign in again"),
+        Err(e) => return err(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+    if repo.info.private {
+        return err(
+            StatusCode::CONFLICT,
+            "only a public repository's files are published: anyone could download them",
+        );
+    }
+    let aid = svc.archiver.archive_id_for(repo.info.id);
+    let version = match svc.archiver.archive_state(&aid) {
+        Ok(st) if st.head_version > 0 => st.head_version,
+        _ => return err(StatusCode::CONFLICT, "nothing is archived yet: push first"),
+    };
+    if asked.is_some_and(|v| v != version) {
+        return err(
+            StatusCode::CONFLICT,
+            &format!("the archive is at v{version} now: reload the page and publish that one"),
+        );
+    }
+    if let Ok(zips) = svc.archiver.public_zips(&aid) {
+        if zips.iter().any(|z| z.version == version) {
+            return Json(json!({ "version": version, "published": true })).into_response();
+        }
+    }
+    if let Ok(Some(p)) = svc.archiver.public_zip_problem(&aid) {
+        if p.permanent && p.version == version {
+            return err(
+                StatusCode::CONFLICT,
+                &format!("v{version} is not published: {}", p.reason),
+            );
+        }
+    }
+    if !svc.archiver.version_public(&aid, version).unwrap_or(false) {
+        return err(
+            StatusCode::CONFLICT,
+            &format!("v{version} cannot be published (archived while the repository was not public, before this forge recorded that, or as part of a large change archived in steps): push again, and the next version can be"),
+        );
+    }
+    match svc.archiver.request_public_zip(&aid, version) {
+        Ok(queued) => {
+            svc.zip_wake.notify_one();
+            (
+                StatusCode::ACCEPTED,
+                Json(json!({ "version": version, "queued": queued })),
+            )
+                .into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// Body of `POST .../public-zip/auto`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoZip {
+    enabled: bool,
+}
+
+/// Turn automatic public zips on or off: with it on, every new archived
+/// version (a push, a tag, a release's tag) gets a public zip, each one a
+/// paid upload from the owner's budget, while the repository is public.
+/// Turned on, the archived head gets one too if it has none. Only the
+/// repository's admins, signed in to these pages, change it.
+async fn public_zip_auto(
+    State(svc): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Result<Json<AutoZip>, JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "send {\"enabled\": true} or {\"enabled\": false}",
+        );
+    };
+    let Some((_, session)) = svc.session(&headers) else {
+        return err(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    if session.login.is_empty() {
+        return err(
+            StatusCode::FORBIDDEN,
+            "automatic public zips change only from a sign-in to the archive's pages",
+        );
+    }
+    let repo = match svc
+        .forge
+        .repo_for_caller(Some(&session.forge_token), &owner, &name)
+        .await
+    {
+        Ok(r) if r.permission == Permission::Admin => r,
+        Ok(r) if r.permission >= Permission::Read => {
+            return err(
+                StatusCode::FORBIDDEN,
+                "only the repository's admins turn automatic public zips on or off",
+            )
+        }
+        Ok(_) | Err(ForgeError::NotFound) => return err(StatusCode::NOT_FOUND, "not found"),
+        // The forge no longer takes this sign-in's token: sign in again.
+        Err(ForgeError::Unauthorized) => return err(StatusCode::UNAUTHORIZED, "sign in again"),
+        Err(e) => return err(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+    if body.enabled && repo.info.private {
+        return err(
+            StatusCode::CONFLICT,
+            "only a public repository's files are published: anyone could download them",
+        );
+    }
+    let aid = svc.archiver.archive_id_for(repo.info.id);
+    match svc
+        .archiver
+        .set_public_zip_auto(&aid, body.enabled, &session.login)
+    {
+        Ok(queued) => {
+            if queued {
+                svc.zip_wake.notify_one();
+            }
+            Json(json!({ "enabled": body.enabled, "queued": queued })).into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
 }
 
 /// `GET /api/repos`: every repository the caller can read in the forge, with

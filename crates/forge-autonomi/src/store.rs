@@ -9,6 +9,7 @@
 //! all after a payment that did not finish cleanly (a marker on disk).
 
 use std::fs::{File, OpenOptions};
+use std::future::Future;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -29,7 +30,7 @@ use forge_core::digest::Digest;
 use forge_core::private::SealedBlob;
 use forge_core::store::{Balances, ImmutableStore, Paid, PaidError, StoreError};
 use serde::Serialize;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::guard::{LocalManifest, LocalPeers};
 use crate::network::{
@@ -497,6 +498,14 @@ const HALTED: u8 = 3;
 static WALLET_LOCKS: LazyLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// What a paid write holds from its start to its end ([`AutonomiStore::paid`]):
+/// the wallet's locks, and its balances before the write.
+struct PaidWrite {
+    _wallet: OwnedMutexGuard<()>,
+    _spending: File,
+    before: Balances,
+}
+
 fn wallet_lock(address: &str) -> Arc<AsyncMutex<()>> {
     let key = address.to_ascii_lowercase();
     match WALLET_LOCKS.lock() {
@@ -862,11 +871,19 @@ impl AutonomiStore {
     where
         F: std::future::Future<Output = Result<T, StoreError>>,
     {
+        let held = self.paid_prepare().await?;
+        let out = write.await;
+        self.paid_finish(held, out).await
+    }
+
+    /// The first half of [`Self::paid`]: the wallet's locks (this process's
+    /// and other processes'), no payment still to be mined, and its balances
+    /// before the write.
+    async fn paid_prepare(&self) -> Result<PaidWrite, PaidError> {
         let address = self.payer_address().unwrap_or_default();
-        let lock = wallet_lock(&address);
-        let _wallet = lock.lock().await;
+        let wallet = wallet_lock(&address).lock_owned().await;
         // And against other processes spending from it (the health probe).
-        let _spending = lock_wallet_across_processes(&address)
+        let spending = lock_wallet_across_processes(&address)
             .await
             .map_err(|e| PaidError {
                 error: StoreError::Unavailable(e.to_string()),
@@ -881,7 +898,21 @@ impl AutonomiStore {
             });
         }
         let before = self.wallet_balances().await?;
-        let out = write.await;
+        Ok(PaidWrite {
+            _wallet: wallet,
+            _spending: spending,
+            before,
+        })
+    }
+
+    /// The second half of [`Self::paid`], once the write (`out`) ended: what
+    /// it cost, and the marker's next state.
+    async fn paid_finish<T>(
+        &self,
+        held: PaidWrite,
+        out: Result<T, StoreError>,
+    ) -> Result<(T, Paid), PaidError> {
+        let before = held.before;
         let settled = self.settled().await;
         let after = self.wallet_balances().await;
         // Without the second reading, or with a payment still pending, the
@@ -948,8 +979,16 @@ impl AutonomiStore {
     /// fails. Only `paid()` removes the marker, so a paying method called on
     /// its own leaves it, and spending halts (fail closed).
     async fn spend_gate(&self, what: &str) -> Result<(), StoreError> {
+        let state = self.spend_check().await?;
+        self.spend_begin(state, what)
+    }
+
+    /// The spend gate's checks, with its wallet read (the last wait before a
+    /// payment): the marker state its payment begins from
+    /// ([`Self::spend_begin`]).
+    async fn spend_check(&self) -> Result<u8, StoreError> {
         let Some(guard) = &self.spend else {
-            return Ok(());
+            return Ok(CLEAR);
         };
         let state = self.marker.load(Ordering::SeqCst);
         // A marker this process is not awaiting the record of (an earlier
@@ -968,6 +1007,15 @@ impl AutonomiStore {
         if let Some(why) = guard.refusal(balances) {
             return Err(StoreError::Refused(why));
         }
+        Ok(state)
+    }
+
+    /// Begin a payment from `state` ([`Self::spend_check`]): its marker. No
+    /// wait: the write follows at once.
+    fn spend_begin(&self, state: u8, what: &str) -> Result<(), StoreError> {
+        let Some(guard) = &self.spend else {
+            return Ok(());
+        };
         if state == AWAITING {
             guard.begin_next(what).map_err(StoreError::Refused)?;
         } else {
@@ -975,6 +1023,16 @@ impl AutonomiStore {
         }
         self.marker.store(IN_FLIGHT, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Store public bytes once the spend gate has passed, without waiting.
+    async fn store_public(&self, bytes: Vec<u8>) -> Result<Digest, StoreError> {
+        let map = self.upload(bytes).await?;
+        let client = self.client();
+        let addr = self
+            .checked(bounded(self.deadline, client.data_map_store(&map)).await)
+            .await?;
+        Ok(Digest(addr))
     }
 
     /// Whether this process may pay nothing: a marker it is not awaiting the
@@ -1003,12 +1061,7 @@ impl AutonomiStore {
 impl ImmutableStore for AutonomiStore {
     async fn put_public(&self, bytes: Vec<u8>) -> Result<Digest, StoreError> {
         self.spend_gate("a public write").await?;
-        let map = self.upload(bytes).await?;
-        let client = self.client();
-        let addr = self
-            .checked(bounded(self.deadline, client.data_map_store(&map)).await)
-            .await?;
-        Ok(Digest(addr))
+        self.store_public(bytes).await
     }
 
     async fn get_public(&self, address: Digest) -> Result<Vec<u8>, StoreError> {
@@ -1066,6 +1119,80 @@ impl ImmutableStore for AutonomiStore {
 
     async fn put_private_paid(&self, sealed: SealedBlob) -> Result<(Vec<u8>, Paid), PaidError> {
         self.paid(self.put_private(sealed)).await
+    }
+
+    async fn put_public_paid_if<R>(
+        &self,
+        bytes: Vec<u8>,
+        ready: R,
+    ) -> Result<(Digest, Paid), PaidError>
+    where
+        R: Future<Output = Result<(), StoreError>> + Send,
+    {
+        // Inside the paid write, after every wait (the wallet's locks, the
+        // settlement, the spend gate's wallet read) and before the payment's
+        // marker: `ready` is the last thing awaited before the upload. Until
+        // the marker, nothing was sent: a refusal or a withdrawal costs
+        // nothing (measured as such) and halts nothing.
+        let held = self.paid_prepare().await?;
+        let unsent = |error| {
+            Err(PaidError {
+                error,
+                paid: Paid::default(),
+            })
+        };
+        let state = match self.spend_check().await {
+            Ok(s) => s,
+            Err(e) => return unsent(e),
+        };
+        if let Err(e) = ready.await {
+            return unsent(e);
+        }
+        // The run's lease again (it may have lapsed while `ready` waited):
+        // read from its file, with no wait.
+        if let Some(why) = self
+            .spend
+            .as_ref()
+            .and_then(|g| g.lease.as_ref())
+            .and_then(Lease::lapsed)
+        {
+            return unsent(StoreError::Refused(why));
+        }
+        if let Err(e) = self.spend_begin(state, "a public write") {
+            return unsent(e);
+        }
+        let out = self.store_public(bytes).await;
+        self.paid_finish(held, out).await
+    }
+
+    fn spending_halt(&self) -> Option<String> {
+        let guard = self.spend.as_ref()?;
+        match self.marker.load(Ordering::SeqCst) {
+            // A payment of this process that did not finish cleanly.
+            HALTED => Some(guard.halted().unwrap_or_else(|| {
+                "spending is halted in this process: a payment did not finish cleanly".to_string()
+            })),
+            // Nothing under way here: a marker on disk was left by an
+            // earlier run (or another process), and halts this one.
+            CLEAR => guard.halted(),
+            // A payment under way, or waiting for its record: its marker is
+            // the crash guard of a healthy write, not a halt.
+            _ => None,
+        }
+    }
+
+    async fn spend_refusal(&self) -> Option<String> {
+        let guard = self.spend.as_ref()?;
+        if let Some(why) = guard.halted() {
+            return Some(why);
+        }
+        if self.spending_halted(guard) {
+            return Some(
+                "spending is halted in this process: a payment did not finish cleanly".to_string(),
+            );
+        }
+        let raw = self.wallet_balances().await.ok()?;
+        guard.refusal(raw)
     }
 
     async fn pointer_publish_paid(
