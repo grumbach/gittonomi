@@ -31,8 +31,9 @@ clear, for anyone with their address. What is stored there stays there.
    (set +xv; set -a; . /path/to/secret_key.env; ./run.sh --mainnet)
    ```
 
-   It keeps the key in `~/.gittonomi/mainnet-wallet.key` (outside the checkout, mode
-   600 in a folder of mode 700) and needs it no more after that. It shows the
+   It keeps the key in `~/.antforge/mainnet-wallet.key` (outside the checkout, mode
+   600 in a folder of mode 700; see [Set up before the rename](#set-up-before-the-rename)
+   for `~/.gittonomi`) and needs it no more after that. It shows the
    wallet's address and balances, starts the forge (Gitea on port 3400, the archive
    on 3480), and opens your browser on Gitea's *New repository* page, signed in.
 3. **Create a repository and push to it.** Every push is paid from the wallet, and
@@ -40,8 +41,17 @@ clear, for anyone with their address. What is stored there stays there.
 
 `./run.sh stop --mainnet` stops it (plain `./run.sh stop` stops the local instance
 too); `./run.sh --mainnet` starts it again, with the same wallet. To use another
-wallet, stop it and move both `~/.gittonomi/mainnet-wallet.key` and
-`.local/forge-mainnet` aside first.
+wallet, stop it and move both the kept key (`~/.antforge/mainnet-wallet.key`, or
+`~/.gittonomi/mainnet-wallet.key`) and `.local/forge-mainnet` aside first.
+
+### Set up before the rename
+
+antforge was called Gittonomi until December 2026. A mainnet setup made before then
+keeps its key in `~/.gittonomi/mainnet-wallet.key`, and goes on working as it is:
+while `~/.antforge` does not exist, `./run.sh` and `scripts/demo.sh` use
+`~/.gittonomi` (and `~/.gittonomi/demo-backups`). Leave the key there: the instance
+recorded its path when it was set up, and refuses to pay from a key elsewhere. The
+archives, recovery cards and Autonomi addresses are unchanged.
 
 **Back up** `recovery-root.key`, `archive-key.hex` and the `recovery/` folder, in
 `.local/forge-mainnet/archiver/`, off this machine: with them, every repository can be
@@ -144,7 +154,7 @@ a push is expected to cost, and the wallet bounds what it can cost.
 
 On any machine with Git, Node.js, Rust and a C toolchain
 ([GUIDE.md, Requirements](GUIDE.md#requirements): the script builds `forge-cli`),
-from a clone of the Gittonomi code and your backup alone (no wallet, no Gitea, no
+from a clone of the antforge code and your backup alone (no wallet, no Gitea, no
 archiver database):
 
 ```bash
@@ -186,7 +196,8 @@ deposit between writes is there to be spent.
 
 `./run.sh --mainnet` runs `scripts/forge.sh` with `AF_HOME=.local/forge-mainnet`,
 `AF_NETWORK=mainnet`, the ports 3400, 3422 and 3480,
-`AF_WALLET_KEY_FILE=~/.gittonomi/mainnet-wallet.key`, `AF_WALLET_ADDRESS` (the
+`AF_WALLET_KEY_FILE=~/.antforge/mainnet-wallet.key` (`~/.gittonomi/` for a
+[setup from before the rename](#set-up-before-the-rename)), `AF_WALLET_ADDRESS` (the
 wallet's public address, read from the key), and, when it first sets the instance
 up, floors of 0 (`AF_SPEND_MIN_TOKENS_ATTO`, `AF_SPEND_MIN_GAS_WEI`: the balances at
 or below which nothing is paid). They are recorded in the instance's `forge.env`; a

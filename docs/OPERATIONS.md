@@ -334,6 +334,20 @@ archived.
 - **The configuration.** `app.ini` is written once, at setup. To apply a newer
   setup's settings, compare it with the template in `scripts/forge.sh`, or set up a
   new instance and move the data.
+- **From Gittonomi, antforge's former name.** Nothing stored changes: the archive
+  format, the hook protocol, the recovery cards and every Autonomi address are the
+  same, and instances keep their repositories.
+  1. Point your clone at the new address (GitHub also redirects the old one):
+     `git remote set-url origin https://github.com/grumbach/antforge.git`.
+  2. To rename the checkout's folder too, stop its instances first (`./run.sh stop`).
+     The next start updates the paths in each instance's configuration and hooks,
+     and `./run.sh` points Git's credential helper at the new place.
+  3. The next `scripts/forge.sh start` (or `./run.sh`) renames the forge in Gitea's
+     page titles (`APP_NAME` in `app.ini`), once Gitea is stopped.
+  4. The mainnet key and the demo's backups stay in `~/.gittonomi`, which is used
+     while `~/.antforge` does not exist ([MAINNET.md](MAINNET.md#set-up-before-the-rename));
+     `scripts/demo.sh` still reads `GITTONOMI_DEMO_BACKUPS`, now
+     `ANTFORGE_DEMO_BACKUPS`.
 
 ## Granularity
 

@@ -1,6 +1,6 @@
 # Demo
 
-A 15-minute demo of Gittonomi, from a clean clone to a repository rebuilt from
+A 15-minute demo of antforge, from a clean clone to a repository rebuilt from
 Autonomi alone. Every step has one command or one click, and the same steps run on
 two networks:
 
@@ -22,7 +22,7 @@ a C toolchain, Node.js 22.13+, Git 2.39+, `curl`, `lsof`, `unzip`; Foundry's
 `anvil` for the rehearsal):
 
 ```bash
-git clone https://github.com/grumbach/gittonomi.git && cd gittonomi
+git clone https://github.com/grumbach/antforge.git && cd antforge
 scripts/demo.sh preflight --local     # checks tools, versions, disk, ports, leftovers; changes nothing
 scripts/demo.sh setup --rehearsal     # builds (Cargo.lock, --locked) and installs the browser tests' tools
 scripts/demo.sh rehearse              # the whole demo by itself, free: ends with DEMO REHEARSAL PASSED
@@ -64,18 +64,18 @@ is `.local/demo/project`, reached with `git -C`. On mainnet, add `--mainnet` to 
 | # | Do | Expect | Time |
 |---|---|---|---|
 | 0 | `scripts/demo.sh reset --local --yes` (live: see [Reset](#reset)) | `RESET DONE` | 10 s |
-| 1 | `./run.sh --local --no-browser` (live: [Start on mainnet](#start-on-mainnet)), then open the printed link in the presenter's browser | `Gittonomi is running`; the browser on Gitea's *New repository* page, signed in as `forge-admin` | 1 to 3 min (the first start downloads Gitea and sets up) |
-| 2 | Create a repository named `gittonomi`, **public** (leave *Make repository private* unticked), nothing else | Gitea's empty-repository page with push instructions | 20 s |
+| 1 | `./run.sh --local --no-browser` (live: [Start on mainnet](#start-on-mainnet)), then open the printed link in the presenter's browser | `antforge is running`; the browser on Gitea's *New repository* page, signed in as `forge-admin` | 1 to 3 min (the first start downloads Gitea and sets up) |
+| 2 | Create a repository named `antforge`, **public** (leave *Make repository private* unticked), nothing else | Gitea's empty-repository page with push instructions | 20 s |
 | 3 | `scripts/demo.sh project` | `Ready: .../.local/demo/project`: a clone of this checkout | 5 s |
 | 4 | Live only: `scripts/demo.sh quote --mainnet` | live quotes for each paid step and their total, the upload limits, the wallet's balance; `QUOTE ONLY: nothing was paid` | 1 to 3 min |
-| 5 | **PAID** on mainnet. `git -C .local/demo/project remote add gittonomi http://127.0.0.1:3300/forge-admin/gittonomi.git`, then `git -C .local/demo/project push gittonomi main --tags` | no password asked; a `remote: autonomi-forge: ...` line with the estimate and who pays | 10 s (mainnet: 1 to 3 min) |
+| 5 | **PAID** on mainnet. `git -C .local/demo/project remote add antforge http://127.0.0.1:3300/forge-admin/antforge.git`, then `git -C .local/demo/project push antforge main --tags` | no password asked; a `remote: autonomi-forge: ...` line with the estimate and who pays | 10 s (mainnet: 1 to 3 min) |
 | 6 | In Gitea, the repository's **Archive** tab opens the archive page. There: **Sign in** (top right), **Sign in with the forge**, Gitea's **Authorize Application**, then the page's own **Archive** tab (next to Code and Commits) | a green `verified archive v1` badge; Storage shows where each sealed segment lives on Autonomi, and a *Public download* panel | 30 s |
 | 7 | **PAID** on mainnet (one upload). Under *Public download*, tick **Publish a new zip automatically after every push, tag or release** (it also publishes the current version) | a spinner (*Storing the zip of v1 on Autonomi*), then *Zip of v1* with its address; on mainnet a **try.autonomi.com** link | 10 s (mainnet: 1 to 3 min) |
-| 8 | **PAID** on mainnet (a push and a zip; quote again first). Change a file in `.local/demo/project`, then `git -C .local/demo/project commit -am "a change"`, `git -C .local/demo/project tag -a demo-1 -m "Demo release"`, `git -C .local/demo/project push gittonomi main --tags` | the push's `remote:` line; the page moves to v2 and, with no click, shows *Zip of v2* | 30 s (mainnet: 2 to 5 min) |
+| 8 | **PAID** on mainnet (a push and a zip; quote again first). Change a file in `.local/demo/project`, then `git -C .local/demo/project commit -am "a change"`, `git -C .local/demo/project tag -a demo-1 -m "Demo release"`, `git -C .local/demo/project push antforge main --tags` | the push's `remote:` line; the page moves to v2 and, with no click, shows *Zip of v2* | 30 s (mainnet: 2 to 5 min) |
 | 9 | The visitor, in the third browser. Live: open the **try.autonomi.com** link (or `https://try.autonomi.com/#ADDRESS`). Rehearsal: `scripts/demo.sh download ADDRESS --compare .local/demo/project` | live: the page fetches the chunks and offers `autonomi-<address>.zip`, which unzips to the repository's files; rehearsal: `IDENTICAL: the zip holds exactly the N files of <commit>` | 30 s to 1 min |
-| 10 | WebRTC. `scripts/demo.sh user bob` and open its link in the second browser; there, open `http://127.0.0.1:3380/#/forge-admin/gittonomi/archive` (the Archive tab) and sign in the same way. Keep the presenter's archive page open meanwhile | Bob's page: `verified archive v2`; its transfer line shows **WebRTC from peers: N pieces** (from the presenter's browser) and **Archiver over HTTP: 0** | 1 min |
-| 11 | The fallback. Close the presenter's and Bob's pages; run `scripts/demo.sh user bob` again and open the new link in the second browser (sign in there again if asked), then the same `.../#/forge-admin/gittonomi/archive` page | **WebRTC from peers: 0**, **Archiver over HTTP: N pieces**: with no browser to share, the archiver serves them (from its cache, or from Autonomi) | 1 min |
-| 12 | Losing the server. `scripts/demo.sh restore --local --compare .local/demo/project` and type `DELETE` | the backup (recovery root and cards) copied to `~/.gittonomi/demo-backups`; the forge stopped and its repositories, database and caches moved to the Trash; `RECOVERY DONE`; then `same main ...`, `same demo-1 ...` and `RESTORED: every branch and tag of .../project came back from Autonomi` | 1 min (mainnet: 2 to 5 min, free: reading only) |
+| 10 | WebRTC. `scripts/demo.sh user bob` and open its link in the second browser; there, open `http://127.0.0.1:3380/#/forge-admin/antforge/archive` (the Archive tab) and sign in the same way. Keep the presenter's archive page open meanwhile | Bob's page: `verified archive v2`; its transfer line shows **WebRTC from peers: N pieces** (from the presenter's browser) and **Archiver over HTTP: 0** | 1 min |
+| 11 | The fallback. Close the presenter's and Bob's pages; run `scripts/demo.sh user bob` again and open the new link in the second browser (sign in there again if asked), then the same `.../#/forge-admin/antforge/archive` page | **WebRTC from peers: 0**, **Archiver over HTTP: N pieces**: with no browser to share, the archiver serves them (from its cache, or from Autonomi) | 1 min |
+| 12 | Losing the server. `scripts/demo.sh restore --local --compare .local/demo/project` and type `DELETE` | the backup (recovery root and cards) copied to `~/.antforge/demo-backups`; the forge stopped and its repositories, database and caches moved to the Trash; `RECOVERY DONE`; then `same main ...`, `same demo-1 ...` and `RESTORED: every branch and tag of .../project came back from Autonomi` | 1 min (mainnet: 2 to 5 min, free: reading only) |
 | 13 | `scripts/demo.sh reset --local --yes --browser` (live: [Reset](#reset)) | `RESET DONE`: stopped, moved to the Trash, this checkout's Git helper removed | 20 s |
 
 ### Start on mainnet
@@ -88,8 +88,10 @@ the command line or your shell's history:
 ```
 
 It prints the wallet's address and balance, keeps the key in
-`~/.gittonomi/mainnet-wallet.key` (mode 600) and starts the forge on ports 3400 and
-3480. From then on, `./run.sh --mainnet --no-browser` alone restarts it.
+`~/.antforge/mainnet-wallet.key` (mode 600) and starts the forge on ports 3400 and
+3480. From then on, `./run.sh --mainnet --no-browser` alone restarts it. A machine set
+up before the project was renamed keeps using `~/.gittonomi` instead, for the key and
+the backups below ([MAINNET.md](MAINNET.md#set-up-before-the-rename)).
 
 Before each step marked **PAID**, `scripts/demo.sh quote --mainnet` shows what it will
 cost now. The upload limits in force are on the archive's account page
@@ -102,13 +104,13 @@ the owner's budget and the wallet bound it. The wallet's balance bounds everythi
 | | Command | What it moves to the Trash |
 |---|---|---|
 | Rehearsal | `scripts/demo.sh reset --local --yes --browser` | the local instance (`.local/forge`) and `.local/demo`; removes the Git credential helper this checkout set for port 3300; clears the default browser's data for 127.0.0.1:3300 and :3380 |
-| Live, keep the wallet | `scripts/demo.sh reset --mainnet --browser`, then type `DELETE` | the mainnet instance (`.local/forge-mainnet`, with its recovery root) and `.local/demo`; the kept key stays in `~/.gittonomi` |
+| Live, keep the wallet | `scripts/demo.sh reset --mainnet --browser`, then type `DELETE` | the mainnet instance (`.local/forge-mainnet`, with its recovery root) and `.local/demo`; the kept key stays in `~/.antforge` |
 | Live, from zero | `scripts/demo.sh reset --mainnet --forget-key --browser`, then type `DELETE` | the same, and the kept key file (unread, to the system Trash): the next start asks for a key again |
 
 On mainnet, reset always asks for `DELETE` to be typed, `--yes` or not.
 
 Nothing is deleted: it all stays in the Trash until you empty it. The backups step 12
-made stay in `~/.gittonomi/demo-backups`: each holds a recovery root, so keep them
+made stay in `~/.antforge/demo-backups`: each holds a recovery root, so keep them
 private, or move them to the Trash yourself once they are no longer needed. `--browser`
 clears the default browser only: close the other browsers' sessions too. What was
 stored on mainnet stays there: the sealed archives (unreadable without the recovery
@@ -130,7 +132,7 @@ During:
 - [ ] Copy the zip's address from the Archive tab (the copy button next to it).
 
 After:
-- [ ] Live: keep the backup step 12 made (`~/.gittonomi/demo-backups/backup-*`) if the
+- [ ] Live: keep the backup step 12 made (`~/.antforge/demo-backups/backup-*`) if the
   archives should stay recoverable; it is the only copy of their recovery root once the
   instance is reset.
 - [ ] `scripts/demo.sh reset ...` for the next run.
@@ -161,7 +163,7 @@ On mainnet, read `--mainnet` for `--local` in every command below.
 
 ## Narration (optional)
 
-1. *"This is Gittonomi: ordinary Gitea, plus an archiver that keeps every push on
+1. *"This is antforge: ordinary Gitea, plus an archiver that keeps every push on
    Autonomi. One command starts it."*
 2. *"A repository, created the usual way."*
 3. *"And pushed with plain git. No password: the push tells us what archiving it

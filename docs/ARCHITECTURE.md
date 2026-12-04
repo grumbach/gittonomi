@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes Gittonomi as it runs: the components, the path of a push,
+This document describes antforge as it runs: the components, the path of a push,
 what is stored where, the archive format, the keys, payments, and how everything is
 rebuilt. To use it, start with the [README](../README.md) and the
 [guide](GUIDE.md). For running an instance, see [OPERATIONS.md](OPERATIONS.md); for
@@ -11,7 +11,7 @@ the mainnet mode, [MAINNET.md](MAINNET.md); for the security model,
 
 The features people expect from a forge are mature in existing forges: accounts,
 teams, permissions, issues, pull requests, reviews, releases, search, a web UI, and
-Git over HTTP and SSH. Gittonomi reuses one instead of rebuilding them:
+Git over HTTP and SSH. antforge reuses one instead of rebuilding them:
 
 - **Gitea 28.4.0, unmodified**, is the forge. It is the official release binary,
   pinned by SHA-256 in `scripts/gitea.lock` and checked whenever it is installed or
@@ -316,7 +316,7 @@ All under the instance folder, mode 600, ignored by Git.
 | OAuth client | `secrets/oauth-client.json` | the archive UI's sign-in with Gitea | leaked: the client can be impersonated |
 | Operator token | `secrets/operator-token` | budgets, `archive-now` | leaked: budgets can be changed |
 | Admin password, push token | `secrets/admin-password`, `secrets/push-token` | `./run.sh`'s browser sign-in and password-free `git push` | leaked: the admin account |
-| Payment wallet | local: the test network's funded key; mainnet: `~/.gittonomi/mainnet-wallet.key` (folder 700, file 600) | pays for storage | test tokens locally; on mainnet the wallet can be emptied, so it should hold only what may be spent |
+| Payment wallet | local: the test network's funded key; mainnet: `~/.antforge/mainnet-wallet.key` (folder 700, file 600; in `~/.gittonomi/` for a [setup from before the rename](MAINNET.md#set-up-before-the-rename)) | pays for storage | test tokens locally; on mainnet the wallet can be emptied, so it should hold only what may be spent |
 
 ## Recovery
 

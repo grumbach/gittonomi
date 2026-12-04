@@ -1,6 +1,6 @@
 # API
 
-Programs work with Gittonomi over two HTTP APIs:
+Programs work with antforge over two HTTP APIs:
 
 - **Gitea's API, to write and to read the live state.** It is Gitea's own,
   unchanged: repositories, contents, branches, issues, pull requests, releases. Its
@@ -42,7 +42,7 @@ Every request's `Host` must be the archiver's own address (`421` otherwise).
 
 ## Writing through Gitea
 
-Use Gitea's API as documented by Gitea. Two things are specific to Gittonomi:
+Use Gitea's API as documented by Gitea. Two things are specific to antforge:
 
 - **Every change goes through the archive's checks.** A commit made through Gitea's
   API or pages is pushed by Gitea into the repository, so it passes the same

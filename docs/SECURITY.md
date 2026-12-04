@@ -8,7 +8,7 @@ a public issue for them.
 
 Include what you found, how to reproduce it, and what it affects.
 
-Gittonomi is a working proof of concept, not a supported product (see the README's
+antforge is a working proof of concept, not a supported product (see the README's
 *Experimental* notice). There is no commitment to answer a report or fix a problem,
 and there are no security releases. It is meant to run on its owner's machine:
 `./run.sh --local` against a local Autonomi test network paid with test tokens, or
@@ -99,8 +99,9 @@ machine's loopback.
 
 With `./run.sh --mainnet` the archiver pays with real tokens from a wallet of your
 own. The key never reaches a command line, an environment a child process gets, a
-log or a file other than `~/.gittonomi/mainnet-wallet.key` (mode 600, in a folder of
-mode 700, outside the checkout), and that file is checked before every start. The
+log or a file other than `~/.antforge/mainnet-wallet.key` (`~/.gittonomi/` for a setup
+from before the rename; mode 600, in a folder of mode 700, outside the checkout), and
+that file is checked before every start. The
 spend guard stops all payments after any payment that did not finish cleanly. Each
 safeguard is in [MAINNET.md, What protects your funds](MAINNET.md#what-protects-your-funds).
 

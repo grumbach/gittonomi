@@ -1,9 +1,9 @@
-# Gittonomi
+# antforge
 
 **A Git forge that keeps every commit your team ever pushed, encrypted on
 [Autonomi](https://autonomi.com).**
 
-Gittonomi is the familiar [Gitea](https://about.gitea.com) for repositories,
+antforge is the familiar [Gitea](https://about.gitea.com) for repositories,
 issues and pull requests, plus a small sidecar, the *archiver*. The archiver
 stores the complete history of every repository on an Autonomi network, and
 every repository can be rebuilt from that network alone.
@@ -14,7 +14,7 @@ every repository can be rebuilt from that network alone.
 
 > [!WARNING]
 > **Experimental: a working proof of concept.**
-> Gittonomi shows what a Git forge can do with the Autonomi network underneath. It
+> antforge shows what a Git forge can do with the Autonomi network underneath. It
 > works end to end and it is open source, but it is not a finished product.
 >
 > - **Not hosted, not supported.** There is no hosted version and no support, and
@@ -38,7 +38,7 @@ every repository can be rebuilt from that network alone.
 ## Why
 
 A team's Git history is precious and surprisingly fragile. A server dies, an
-account is closed, a force-push rewrites `main`. Gittonomi treats the Git server
+account is closed, a force-push rewrites `main`. antforge treats the Git server
 as a disposable copy, and Autonomi as the record that lasts:
 
 - **Every push is kept.** Each push is archived on Autonomi soon after it is
@@ -144,8 +144,8 @@ test network also needs [Foundry](https://getfoundry.sh)'s `anvil`. The
 [guide](docs/GUIDE.md#requirements) has the details.
 
 ```bash
-git clone https://github.com/grumbach/gittonomi.git
-cd gittonomi
+git clone https://github.com/grumbach/antforge.git
+cd antforge
 ./run.sh
 ```
 
@@ -160,8 +160,8 @@ cd gittonomi
    example:
 
    ```bash
-   git remote add gittonomi http://127.0.0.1:3300/forge-admin/NAME.git
-   git push gittonomi main
+   git remote add antforge http://127.0.0.1:3300/forge-admin/NAME.git
+   git push antforge main
    ```
 
    No password is asked: `./run.sh` sets Git up to push to this forge. Each push
@@ -182,6 +182,9 @@ Good to know:
 - **Mainnet runs beside it**, on its own ports (Gitea on 3400, the archive on 3480),
   and pays from the wallet whose key you gave. [docs/MAINNET.md](docs/MAINNET.md)
   says what protects your funds.
+- **Formerly Gittonomi.** antforge was renamed in December 2026; links to the old
+  repository redirect here, and existing instances, archives and wallet keys keep
+  working ([OPERATIONS.md, Upgrades](docs/OPERATIONS.md#upgrades)).
 
 `./run.sh status` shows the health of everything, `./run.sh stop` stops everything
 (`./run.sh stop --local` or `--mainnet` only that one), and running `./run.sh` again

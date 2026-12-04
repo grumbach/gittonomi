@@ -1,6 +1,6 @@
 # Development
 
-Gittonomi is a working proof of concept. It is not a supported product, and there is
+antforge is a working proof of concept. It is not a supported product, and there is
 no promise that an issue or pull request gets an answer. You are free to fork it and
 run your own copy under its license. Changes that make it more correct, safer or
 simpler are the most welcome.
@@ -125,8 +125,9 @@ None of these is tracked; Git ignores them all:
 - `.poc/`: the Rust tests' directories and the test network the devnet tests use;
 - `target/`.
 
-`./run.sh --mainnet` also keeps the wallet key in `~/.gittonomi/`, outside the
-checkout.
+`./run.sh --mainnet` also keeps the wallet key in `~/.antforge/` (or in `~/.gittonomi/`
+for a [setup from before the rename](MAINNET.md#set-up-before-the-rename)), outside
+the checkout.
 
 ## Debugging
 
@@ -145,7 +146,7 @@ checkout.
   full:
 
   ```bash
-  F=/path/to/gittonomi/.local/forge
+  F=/path/to/antforge/.local/forge
   echo "<old> <new> refs/heads/main" | GITEA_REPO_ID=1 "$F/bin/forge-server" hook pre-receive --config "$F/hook.json"
   ```
 
@@ -178,7 +179,7 @@ To make a change:
 The body says why, and what was verified. Never commit secrets, anything under
 `.local/`, `.poc/` or `target/`, or paths specific to your machine.
 
-**License of contributions.** Gittonomi is licensed under either of the
+**License of contributions.** antforge is licensed under either of the
 [Apache License, Version 2.0](../LICENSE-APACHE) or the [MIT license](../LICENSE-MIT),
 at your option. Unless you explicitly state otherwise, any contribution
 intentionally submitted for inclusion in the work by you, as defined in the

@@ -1,4 +1,4 @@
-# Gittonomi guide
+# antforge guide
 
 The details behind the [README](../README.md): what the forge does, running an
 instance, using it with Git, importing a repository, and the limitations. Running an
@@ -76,7 +76,7 @@ the real archiver and a real local Autonomi network ([DEVELOPMENT.md](DEVELOPMEN
   uploaded. What was published stays public for good. When a zip will not be
   published (too large, a version archived while private, the branch moved on), the
   Archive tab says why. A version archived before this forge recorded visibility (an
-  instance set up with an older Gittonomi) cannot be published: push once more.
+  instance set up with an older version) cannot be published: push once more.
 - **Granularity.** Per repository, the most segments one archived version may list
   before a checkpoint (a bundle of the whole history) is written: 1 to 256, default
   256. Repository admins change it on the archive's *Settings* tab. It trades storage
