@@ -6,7 +6,7 @@ members = ["crates/forge-core", "crates/forge-archive", "crates/forge-autonomi",
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/grumbach/gittonomi"
+repository = "https://github.com/grumbach/antforge"
 
 [workspace.dependencies]
 ant-core = { version = "=0.15.0", default-features = false }

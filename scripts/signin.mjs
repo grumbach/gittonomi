@@ -109,7 +109,7 @@ async function serve(o) {
   const tmp = `${htmlPath}.${process.pid}`;
   writeFileSync(
     tmp,
-    `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${url}"><title>Gittonomi</title><p>Signing you in to Gittonomi&hellip;</p>\n`,
+    `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${url}"><title>antforge</title><p>Signing you in to antforge&hellip;</p>\n`,
     { mode: 0o600 },
   );
   renameSync(tmp, htmlPath);
@@ -122,7 +122,7 @@ async function start() {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GITTONOMI_SIGNIN_SERVE: '1' },
+    env: { ...process.env, ANTFORGE_SIGNIN_SERVE: '1' },
   });
   let out = '';
   let err = '';
@@ -155,7 +155,7 @@ async function start() {
 
 try {
   const o = args(process.argv.slice(2));
-  await (process.env.GITTONOMI_SIGNIN_SERVE === '1' ? serve(o) : start());
+  await (process.env.ANTFORGE_SIGNIN_SERVE === '1' ? serve(o) : start());
 } catch (e) {
   process.stderr.write(`signin: ${e.message}\n`);
   process.exit(1);

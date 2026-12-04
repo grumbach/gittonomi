@@ -1,4 +1,4 @@
-# Shared helpers for Gittonomi's scripts. Source, do not execute. bash 3.2 compatible.
+# Shared helpers for antforge's scripts. Source, do not execute. bash 3.2 compatible.
 # Nothing here deletes files: disposable artifacts are moved to ~/.Trash.
 set -euo pipefail
 POC_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -315,7 +315,7 @@ key_file_check() { # PATH
   esac
   if [ "$(uname -s)" = Darwin ]; then
     case "$dir/" in
-      "$HOME/Desktop/"*|"$HOME/Documents/"*) die "the wallet key file is in ~/Desktop or ~/Documents, which iCloud may sync: keep it elsewhere, for example ~/.gittonomi/mainnet-wallet.key (where ./run.sh --mainnet keeps it)" ;;
+      "$HOME/Desktop/"*|"$HOME/Documents/"*) die "the wallet key file is in ~/Desktop or ~/Documents, which iCloud may sync: keep it elsewhere, for example ~/.antforge/mainnet-wallet.key (where ./run.sh --mainnet keeps it)" ;;
     esac
   fi
 }

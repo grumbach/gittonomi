@@ -33,7 +33,7 @@ export function icon(name, cls = '') {
   return `<svg class="ic${cls ? ` ${cls}` : ''}" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${P[name] || ''}</svg>`;
 }
 
-// The Gittonomi mark: a branch (white) on a rounded blue square.
+// The antforge mark: a branch (white) on a rounded blue square.
 export function logo(size = 32) {
-  return `<svg class="logo" viewBox="0 0 32 32" width="${size}" height="${size}" aria-label="Gittonomi" role="img"><rect width="32" height="32" rx="8" fill="#2F81F7"/><path d="M11 8V24M21 10C21 16 11 14 11 20" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/><circle cx="11" cy="8" r="3" fill="#FFFFFF"/><circle cx="11" cy="24" r="3" fill="#FFFFFF"/><circle cx="21" cy="10" r="3" fill="#FFFFFF"/></svg>`;
+  return `<svg class="logo" viewBox="0 0 32 32" width="${size}" height="${size}" aria-label="antforge" role="img"><rect width="32" height="32" rx="8" fill="#2F81F7"/><path d="M11 8V24M21 10C21 16 11 14 11 20" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/><circle cx="11" cy="8" r="3" fill="#FFFFFF"/><circle cx="11" cy="24" r="3" fill="#FFFFFF"/><circle cx="21" cy="10" r="3" fill="#FFFFFF"/></svg>`;
 }

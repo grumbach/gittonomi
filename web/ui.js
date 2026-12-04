@@ -1,4 +1,4 @@
-// Gittonomi archive UI: GitHub-dark-like repository views rendered entirely from
+// antforge archive UI: GitHub-dark-like repository views rendered entirely from
 // the verified archive (the in-browser Git store built from segments whose
 // bytes matched the signed manifest). Hash routes:
 //   #/                         home (archived repositories)
@@ -438,7 +438,7 @@ function header(r) {
   const user = s.login
     ? `<a class="icon-btn" id="new-repo-link" href="${e(forgeWeb())}/repo/create" title="New repository">${icon('plus')}</a><a class="user-chip" id="account-link" href="#/account" title="Your account: who pays for archiving">${identicon(s.login, 24)}<span>${e(s.login)}</span></a><button class="icon-btn" data-action="logout" title="Sign out">${icon('signout')}</button>`
     : `<a class="btn small" href="#/login">Sign in</a>`;
-  return `<a class="brand" href="#/">${logo(32)}<span class="word">Gittonomi</span></a><div class="crumbs">${crumbs}</div>
+  return `<a class="brand" href="#/">${logo(32)}<span class="word">antforge</span></a><div class="crumbs">${crumbs}</div>
     <div class="header-right">${archiveBadge(r)}${user}</div>`;
 }
 
@@ -880,7 +880,7 @@ function homeView() {
   }
   const newBtn = s.login ? `<a class="btn primary small new-repo" href="${e(forgeWeb())}/repo/create">${icon('repo')} New repository</a>` : '';
   return `<div class="layout"><div><div class="section-head"><h2>Repositories</h2>${list.length ? `<span class="counter">${list.length}</span>` : ''}${newBtn}</div>${main}</div>
-    <aside class="sidebar"><section><h2>${logo(20)} Gittonomi</h2><p class="muted">Git history, signed and stored on Autonomi. Browsers fetch it from each other over WebRTC and check every byte against the signed manifest; the archiver is the fallback.</p></section>
+    <aside class="sidebar"><section><h2>${logo(20)} antforge</h2><p class="muted">Git history, signed and stored on Autonomi. Browsers fetch it from each other over WebRTC and check every byte against the signed manifest; the archiver is the fallback.</p></section>
     <section><h2>Where things are stored</h2>${boundaryList()}</section>
     <section><h2>${icon('robot')} For agents</h2><p class="muted">Read the archived state at <a href="/api/agent">/api/agent</a>; write through the forge's Gitea-compatible content API. Changes appear here live.</p>
     <div class="copy-field"><input readonly value="${e(location.origin)}/api/agent"><button class="btn" data-action="copy" data-text="${e(location.origin)}/api/agent">${icon('copy')}</button></div></section></aside></div>`;

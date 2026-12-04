@@ -50,15 +50,15 @@ const tryAddress = tryAt >= 0 ? args[tryAt + 1] : null;
 const GITEA = 'http://127.0.0.1:3300';
 const ARCHIVER = 'http://127.0.0.1:3380';
 const ADMIN = 'forge-admin';
-const REPO = 'gittonomi';
+const REPO = 'antforge';
 const FULL = `${ADMIN}/${REPO}`;
 const PROJECT = path.join(ROOT, '.local', 'demo', 'project');
 const runDir = path.join(ROOT, '.local', 'test-runs', `demo-rehearsal-${new Date().toISOString().replace(/[:.]/g, '-')}`);
 mkdirSync(runDir, { recursive: true });
 const gitConfig = path.join(runDir, 'gitconfig');
 // The backups restore makes hold a (test) recovery root: kept outside this
-// checkout, and outside the user's own ~/.gittonomi.
-const backups = path.join(os.tmpdir(), `gittonomi-rehearsal-${process.pid}-${Date.now()}`, 'backups');
+// checkout, and outside the user's own ~/.antforge (or ~/.gittonomi).
+const backups = path.join(os.tmpdir(), `antforge-rehearsal-${process.pid}-${Date.now()}`, 'backups');
 writeFileSync(gitConfig, '[user]\n\tname = Demo Presenter\n\temail = presenter@demo.invalid\n');
 const { check, failed, results } = checks();
 const outputs = [];
@@ -74,7 +74,7 @@ const step = (name) => {
 
 /** The environment of every command: the scratch Git configuration, no prompts, no instance settings. */
 function env() {
-  const e = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GITTONOMI_DEMO_BACKUPS: backups };
+  const e = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', ANTFORGE_DEMO_BACKUPS: backups };
   for (const k of Object.keys(e)) if (k.startsWith('AF_') || k.startsWith('POC_') || k === 'SECRET_KEY') delete e[k];
   return e;
 }
@@ -150,7 +150,7 @@ async function main() {
   check('D1 scripts/demo.sh preflight --local passes', pre.code === 0 && /PREFLIGHT OK/.test(pre.out), pre.out.split('\n').filter((l) => /FIX/.test(l)).join('; '));
   const start = sh(path.join(ROOT, 'run.sh'), ['--local', '--no-browser'], { timeoutMs: 40 * 60_000 });
   const signin = start.out.match(/sign in \(it works once, for 10 minutes\): (\S+)/)?.[1] || null;
-  check('D1 ./run.sh --local starts the forge and prints a one-time sign-in link', start.code === 0 && !!signin && /Gittonomi is running/.test(start.out), start.out.split('\n').slice(-12).join(' | '));
+  check('D1 ./run.sh --local starts the forge and prints a one-time sign-in link', start.code === 0 && !!signin && /antforge is running/.test(start.out), start.out.split('\n').slice(-12).join(' | '));
   const helper = sh('git', ['config', '--global', '--get-all', `credential.${GITEA}.helper`]);
   check('D1 Git is set up to push to the forge (credential helper, in the scratch global config)', /git-credential\.sh/.test(helper.out), helper.out.trim());
 
@@ -174,8 +174,8 @@ async function main() {
     step('D3 the project, pushed with plain git');
     const proj = demo('project');
     check('D3 scripts/demo.sh project makes the demo project (a clone of this checkout)', proj.code === 0 && existsSync(path.join(PROJECT, '.git')), proj.out.trim().split('\n').pop());
-    sh('git', ['-C', PROJECT, 'remote', 'add', 'gittonomi', `${GITEA}/${FULL}.git`]);
-    const push = sh('git', ['-C', PROJECT, 'push', 'gittonomi', 'main', '--tags']);
+    sh('git', ['-C', PROJECT, 'remote', 'add', 'antforge', `${GITEA}/${FULL}.git`]);
+    const push = sh('git', ['-C', PROJECT, 'push', 'antforge', 'main', '--tags']);
     check('D3 git push needs no password and reports the archive on a remote: line', push.code === 0 && /remote: autonomi-forge:/.test(push.out), push.out.split('\n').filter((l) => l.startsWith('remote:')).slice(0, 3).join(' | '));
     const v1 = await until(() => json(`${ARCHIVER}/api/repos/${FULL}`), (s) => s.head_version >= 1 && s.change_gen <= s.clean_gen && !s.last_error, 180);
     check('D3 the push is archived on the test network as v1', v1.head_version >= 1 && !v1.last_error, JSON.stringify(v1).slice(0, 200));
@@ -199,7 +199,7 @@ async function main() {
     sh('git', ['-C', PROJECT, 'add', 'DEMO-CHANGE.md']);
     sh('git', ['-C', PROJECT, 'commit', '-q', '-m', 'docs: a change made during the demo']);
     sh('git', ['-C', PROJECT, 'tag', '-a', 'demo-1', '-m', 'Demo release']);
-    const push2 = sh('git', ['-C', PROJECT, 'push', 'gittonomi', 'main', '--tags']);
+    const push2 = sh('git', ['-C', PROJECT, 'push', 'antforge', 'main', '--tags']);
     const head = sh('git', ['-C', PROJECT, 'rev-parse', 'HEAD']).out.trim();
     const v2 = await until(() => json(`${ARCHIVER}/api/repos/${FULL}`), (s) => s.head_version > v1.head_version && s.change_gen <= s.clean_gen, 180);
     const second = await until(storage, (d) => (d.public_zips || [])[0]?.version === v2.head_version, 180);

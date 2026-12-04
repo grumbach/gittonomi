@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One Gittonomi instance on this machine: a pinned Gitea (accounts, repositories,
+# One antforge instance on this machine: a pinned Gitea (accounts, repositories,
 # issues, pull requests, releases, search, the web UI, Git over HTTP and SSH), the
 # archiver (every push and release attachment stored on Autonomi) and, unless it
 # stores on Autonomi mainnet, a local Autonomi devnet. ./run.sh drives it; this is
@@ -267,7 +267,7 @@ write_app_ini() {
   mkdir -p "$G/custom/conf" "$G/data" "$G/log"
   ( umask 077; cat > "$G/custom/conf/app.ini.tmp" <<EOF
 ; Written by scripts/forge.sh setup. Local instance: everything on 127.0.0.1.
-APP_NAME = Gittonomi
+APP_NAME = antforge
 RUN_MODE = prod
 RUN_USER = $(id -un)
 WORK_PATH = $G
@@ -562,6 +562,22 @@ relocate_if_moved() {
   [ -z "$(moved_from)" ] || die "$ini still names $old"
   gitea admin regenerate hooks >> "$LOGS/setup.log" 2>&1 \
     || die "rewriting Gitea's repository hooks failed (see $LOGS/setup.log)"
+}
+
+# An instance set up before the project was renamed shows its former name,
+# Gittonomi, in Gitea's page titles. That one line of app.ini is rewritten
+# while Gitea is stopped (it reads app.ini when it starts; one running now
+# takes the new name at its next start); nothing else in app.ini changes.
+rename_app_if_old() {
+  local ini=$G/custom/conf/app.ini line
+  [ -f "$ini" ] && grep -qx 'APP_NAME = Gittonomi' "$ini" || return 0
+  ! gitea_running || return 0
+  log "the forge is now called antforge: renaming it in Gitea's settings"
+  ( umask 077
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [ "$line" = 'APP_NAME = Gittonomi' ]; then printf 'APP_NAME = antforge\n'
+      else printf '%s\n' "$line"; fi
+    done < "$ini" > "$ini.tmp" ) && mv "$ini.tmp" "$ini" || die "cannot rewrite $ini"
 }
 
 # ----------------------------------------------------------------- subcommands
@@ -913,6 +929,8 @@ cmd_start() {
     log "the forge's page templates changed: restarting Gitea to load them"
     stop_one Gitea "$RUN/gitea.pid" "gitea"
   fi
+  # After every stop above (a new network, new templates), before Gitea starts.
+  rename_app_if_old
   start_gitea
   ensure_oauth_app
   start_archiver

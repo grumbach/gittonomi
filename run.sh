@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gittonomi: a Git forge that keeps every push, encrypted, on Autonomi.
+# antforge: a Git forge that keeps every push, encrypted, on Autonomi.
 #
 #   ./run.sh                start it: asks where to store (this machine's test
 #                           network, or Autonomi mainnet)
@@ -26,8 +26,12 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 LOCAL_HOME=$ROOT/.local/forge
 MAINNET_HOME=$ROOT/.local/forge-mainnet
 # The wallet key, outside the checkout (never in a Git work tree or a synced
-# folder), readable by you alone.
-KEY_DIR=$HOME/.gittonomi
+# folder), readable by you alone, in ~/.antforge. A setup from before the
+# project was renamed keeps it in ~/.gittonomi, which stays in use while
+# ~/.antforge does not exist: a mainnet instance records its key's path, and
+# refuses another.
+KEY_DIR=$HOME/.antforge
+if [ ! -d "$KEY_DIR" ] && [ -d "$HOME/.gittonomi" ]; then KEY_DIR=$HOME/.gittonomi; fi
 KEY_FILE=$KEY_DIR/mainnet-wallet.key
 
 say() { printf '%s\n' "$*"; }
@@ -211,7 +215,7 @@ POC_STATE_DIR=$AF_HOME/autonomi . "$ROOT/scripts/lib.sh"
 mkdir -p "$ROOT/.local"
 LOG=$ROOT/.local/run-$MODE.log
 
-say "Building Gittonomi (the first time takes a few minutes)..."
+say "Building antforge (the first time takes a few minutes)..."
 ensure_release_build > "$LOG" 2>&1 || { tail -20 "$LOG" >&2; die "the build failed (the whole output is in $LOG)"; }
 
 if [ "$MODE" = mainnet ]; then
@@ -288,7 +292,7 @@ if [ -n "$SIGNIN_URL" ] && [ "$BROWSER" = 1 ]; then
 fi
 
 say ""
-say "Gittonomi is running, on $WHERE."
+say "antforge is running, on $WHERE."
 if [ "$opened" = 1 ]; then
   say "  Your browser shows Gitea's \"New repository\" page, signed in as $ADMIN."
 elif [ -n "$SIGNIN_URL" ]; then
@@ -299,8 +303,8 @@ else
 fi
 say "  1. Create a repository there."
 say "  2. Push to it with the commands Gitea then shows, for example:"
-say "       git remote add gittonomi $GITEA/$ADMIN/NAME.git"
-say "       git push gittonomi main"
+say "       git remote add antforge $GITEA/$ADMIN/NAME.git"
+say "       git push antforge main"
 say "  Every push is archived on Autonomi a moment later: see the repository's Archive tab."
 say "  Upload limits (the most one push may cost): $ARCHIVER/#/account"
 if [ "$MODE" = mainnet ]; then

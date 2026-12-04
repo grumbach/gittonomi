@@ -8,7 +8,7 @@
 #   scripts/demo.sh preflight [--local|--mainnet]
 #       checks this machine (tools, versions, disk, ports, leftovers); changes nothing
 #   scripts/demo.sh setup [--rehearsal]
-#       builds Gittonomi (Cargo.lock, --locked); --rehearsal also installs the
+#       builds antforge (Cargo.lock, --locked); --rehearsal also installs the
 #       browser tests' pinned tools (tests/e2e/package-lock.json, Chromium)
 #   scripts/demo.sh project [--small] [DIR]
 #       the project to push: a clone of this checkout (default
@@ -23,8 +23,8 @@
 #       a public zip by its address alone; --compare checks it holds exactly
 #       DIR's committed files at its commit
 #   scripts/demo.sh restore [--local|--mainnet] [--yes] [--compare DIR]
-#       copies the backup (recovery root and cards) to ~/.gittonomi/demo-backups
-#       (GITTONOMI_DEMO_BACKUPS), stops the forge, moves every local copy of
+#       copies the backup (recovery root and cards) to ~/.antforge/demo-backups
+#       (ANTFORGE_DEMO_BACKUPS), stops the forge, moves every local copy of
 #       the history to the Trash, and rebuilds every repository from Autonomi
 #       alone; --compare checks DIR's branches and tags came back
 #   scripts/demo.sh reset [--local|--mainnet] [--yes] [--forget-key] [--browser]
@@ -43,9 +43,15 @@ umask 077
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 SCRIPTS=$ROOT/scripts
 DEMO=$ROOT/.local/demo
-KEY_FILE=$HOME/.gittonomi/mainnet-wallet.key
-# Where restore keeps the backups it makes (outside every checkout).
-BACKUPS=${GITTONOMI_DEMO_BACKUPS:-$HOME/.gittonomi/demo-backups}
+# The folder ./run.sh keeps the mainnet wallet key in, chosen as it does:
+# ~/.antforge, or ~/.gittonomi (from before the project was renamed) while
+# that one exists and ~/.antforge does not.
+USER_DIR=$HOME/.antforge
+if [ ! -d "$USER_DIR" ] && [ -d "$HOME/.gittonomi" ]; then USER_DIR=$HOME/.gittonomi; fi
+KEY_FILE=$USER_DIR/mainnet-wallet.key
+# Where restore keeps the backups it makes (outside every checkout). The
+# former name of the setting, GITTONOMI_DEMO_BACKUPS, is still read.
+BACKUPS=${ANTFORGE_DEMO_BACKUPS:-${GITTONOMI_DEMO_BACKUPS:-$USER_DIR/demo-backups}}
 MOVED_TO=""
 
 say() { printf '%s\n' "$*"; }
@@ -232,11 +238,11 @@ cmd_preflight() {
   if [ "$MODE" = mainnet ]; then
     say "Mainnet wallet (real tokens):"
     if [ -f "$KEY_FILE" ]; then
-      ok "a wallet key is kept in ~/.gittonomi (not read here; forge-cli checks it)"
+      ok "a wallet key is kept in $KEY_FILE (not read here; forge-cli checks it)"
       if [ -x "$CLI" ]; then
         if v=$("$CLI" wallet --mainnet --wallet-key-file "$KEY_FILE" 2>/dev/null); then
           ok "wallet $(json_field address <<< "$v"): $(units "$(json_field tokens_atto <<< "$v")") ANT, $(units "$(json_field gas_wei <<< "$v")") ETH"
-        else bad "the wallet could not be read (run: $CLI wallet --mainnet --wallet-key-file ~/.gittonomi/mainnet-wallet.key)"; fi
+        else bad "the wallet could not be read (run: $CLI wallet --mainnet --wallet-key-file $KEY_FILE)"; fi
       fi
     else
       note "no wallet key kept yet: ./run.sh --mainnet asks for it once (docs/DEMO.md, Live on mainnet)"
@@ -249,7 +255,7 @@ cmd_preflight() {
 # ------------------------------------------------------------------ setup
 
 cmd_setup() {
-  step "Building Gittonomi (cargo build --release --locked; minutes the first time)"
+  step "Building antforge (cargo build --release --locked; minutes the first time)"
   lib
   ensure_release_build || die "the build failed"
   say "built: $POC_BIN"
@@ -458,14 +464,14 @@ cmd_restore() {
   step "1. The backup: the recovery root and the recovery cards"
   # Outside every checkout and Git work tree (it holds the recovery root),
   # private to you: checked on the folder's real path.
-  case "$BACKUPS" in /*) ;; *) die "GITTONOMI_DEMO_BACKUPS must be an absolute path" ;; esac
+  case "$BACKUPS" in /*) ;; *) die "the backup folder (ANTFORGE_DEMO_BACKUPS) must be an absolute path: $BACKUPS" ;; esac
   mkdir -p "$BACKUPS"
   chmod 700 "$BACKUPS"
   local real
   real=$(cd "$BACKUPS" && pwd -P) || die "cannot open $BACKUPS"
-  case "$real/" in "$ROOT"/*) die "the backup folder must be outside this checkout (GITTONOMI_DEMO_BACKUPS)" ;; esac
+  case "$real/" in "$ROOT"/*) die "the backup folder must be outside this checkout (ANTFORGE_DEMO_BACKUPS)" ;; esac
   ! git -C "$real" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || die "the backup folder $real is inside a Git work tree, where the recovery root could be committed: choose another (GITTONOMI_DEMO_BACKUPS)"
+    || die "the backup folder $real is inside a Git work tree, where the recovery root could be committed: choose another (ANTFORGE_DEMO_BACKUPS)"
   kit=$real/backup-$(date +%Y%m%d-%H%M%S)
   [ ! -e "$kit" ] || kit=$kit-$$
   mkdir -p "$kit"
@@ -660,7 +666,7 @@ move_to_trash() { # PATH TRASH
       MOVED_TO=$2/$name
       ;;
     *)
-      dest=$(mktemp -d "$2/gittonomi-$(date +%Y%m%d-%H%M%S)-XXXXXX") || die "cannot create a folder in $2"
+      dest=$(mktemp -d "$2/antforge-$(date +%Y%m%d-%H%M%S)-XXXXXX") || die "cannot create a folder in $2"
       mv "$1" "$dest/" || die "could not move $1 to $dest"
       MOVED_TO=$dest/$(basename "$1")
       ;;

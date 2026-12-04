@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Git credential helper for one Gittonomi instance: ./run.sh sets it in your
+# Git credential helper for one antforge instance: ./run.sh sets it in your
 # global Git config for that forge's address alone, so `git push` to it needs
 # no password. It answers `get` with the instance's admin and its push token
 # (write access to repositories), and ignores `store` and `erase`.

@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const BASE = mkdtempSync(path.join(os.tmpdir(), 'gittonomi-run-sh-'));
+const BASE = mkdtempSync(path.join(os.tmpdir(), 'antforge-run-sh-'));
 const COPY = path.join(BASE, 'checkout');
 const HOME = path.join(BASE, 'home');
 const BIN = path.join(BASE, 'bin');
@@ -35,9 +35,23 @@ after(() => {
   else rmSync(BASE, { recursive: true, force: true });
 });
 
-const KEY_DIR = path.join(HOME, '.gittonomi');
+const KEY_DIR = path.join(HOME, '.antforge');
 const KEY_FILE = path.join(KEY_DIR, 'mainnet-wallet.key');
 const hexKey = () => randomBytes(32).toString('hex');
+
+/** A scratch home of its own, holding the folders named in `dirs` (mode 700). */
+function homeWith(name, dirs) {
+  const home = path.join(BASE, name);
+  mkdirSync(home, { recursive: true });
+  for (const d of dirs) mkdirSync(path.join(home, d), { recursive: true, mode: 0o700 });
+  return { home, env: { HOME: home, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') } };
+}
+
+/** A kept key, as ./run.sh writes it (folder 700, file 600). */
+function keepKeyIn(dir, key) {
+  writeFileSync(path.join(dir, 'mainnet-wallet.key'), `${key}\n`, { mode: 0o600 });
+  chmodSync(path.join(dir, 'mainnet-wallet.key'), 0o600);
+}
 
 /** ./run.sh (the copy) with `args`, stdin not a terminal. */
 function runSh(args, env = {}) {
@@ -133,7 +147,7 @@ check('status and stop with nothing set up say so', () => {
   assert.match(p.all, /Nothing is set up yet/);
 });
 
-check('SECRET_KEY is kept in ~/.gittonomi (700/600), never printed or passed on; another wallet is then refused', () => {
+check('SECRET_KEY is kept in ~/.antforge (700/600), never printed or passed on; another wallet is then refused', () => {
   const key = hexKey();
   // As pasted: spaces, 0x and a trailing newline are accepted.
   const r = runSh(['--mainnet', '--no-browser'], { SECRET_KEY: ` 0x${key}\n` });
@@ -143,6 +157,7 @@ check('SECRET_KEY is kept in ~/.gittonomi (700/600), never printed or passed on;
   assert.equal(readFileSync(KEY_FILE, 'utf8'), `${key}\n`);
   assert.equal(statSync(KEY_DIR).mode & 0o777, 0o700);
   assert.equal(statSync(KEY_FILE).mode & 0o777, 0o600);
+  assert.ok(!existsSync(path.join(HOME, '.gittonomi')), 'a new setup makes no ~/.gittonomi');
   // It went on to the build, started again without SECRET_KEY: the build's
   // process has neither the variable nor the key.
   assert.ok(r.cargo, 'reached the build');
@@ -168,4 +183,69 @@ check('SECRET_KEY is kept in ~/.gittonomi (700/600), never printed or passed on;
   // Kept, the key is not asked for again: --mainnet goes on with no SECRET_KEY.
   const kept = runSh(['--mainnet', '--no-browser']);
   assert.ok(kept.cargo, kept.all);
+});
+
+check('a key kept in ~/.gittonomi (before the rename to antforge) is still used, and stays there', () => {
+  const { home, env } = homeWith('home-legacy', ['.gittonomi']);
+  const key = hexKey();
+  keepKeyIn(path.join(home, '.gittonomi'), key);
+  // Not asked for again (no terminal here: asking would fail): it goes on to the build.
+  const kept = runSh(['--mainnet', '--no-browser'], env);
+  assert.ok(kept.cargo, kept.all);
+  assert.ok(!kept.all.includes(key), 'not printed');
+  // The same key again: accepted. Another wallet's: refused, naming the kept file.
+  const again = runSh(['--mainnet', '--no-browser'], { ...env, SECRET_KEY: key });
+  assert.ok(again.cargo, again.all);
+  const other = hexKey();
+  const o = runSh(['--mainnet'], { ...env, SECRET_KEY: other });
+  assert.equal(o.code, 1, o.all);
+  assert.match(o.all, /already pays from another wallet \(its key is in .*\/\.gittonomi\/mainnet-wallet\.key\)/);
+  assert.ok(!o.all.includes(other) && !o.all.includes(key));
+  assert.equal(readFileSync(path.join(home, '.gittonomi', 'mainnet-wallet.key'), 'utf8'), `${key}\n`, 'unchanged');
+  assert.ok(!existsSync(path.join(home, '.antforge')), 'nothing written to ~/.antforge');
+});
+
+check('a legacy ~/.gittonomi folder with no key yet takes a new key; ~/.antforge, once it exists, wins', () => {
+  const legacy = homeWith('home-legacy-empty', ['.gittonomi']);
+  const key = hexKey();
+  const r = runSh(['--mainnet', '--no-browser'], { ...legacy.env, SECRET_KEY: key });
+  assert.ok(r.cargo, r.all);
+  assert.equal(readFileSync(path.join(legacy.home, '.gittonomi', 'mainnet-wallet.key'), 'utf8'), `${key}\n`);
+  assert.ok(!existsSync(path.join(legacy.home, '.antforge')));
+  // Both folders: ~/.antforge is the one used, so a key only in ~/.gittonomi is not.
+  const both = homeWith('home-both', ['.antforge', '.gittonomi']);
+  keepKeyIn(path.join(both.home, '.gittonomi'), hexKey());
+  const b = runSh(['--mainnet'], both.env);
+  assert.equal(b.code, 1, b.all);
+  assert.match(b.all, /needs your wallet's secret key once/);
+  assert.equal(b.cargo, null);
+});
+
+check('scripts/demo.sh looks for the kept key where ./run.sh keeps it', () => {
+  // preflight asks rustc its version: the scratch homes have no toolchain.
+  const demoBin = path.join(BASE, 'demo-bin');
+  mkdirSync(demoBin, { recursive: true });
+  writeFileSync(path.join(demoBin, 'rustc'), '#!/bin/sh\necho "rustc 1.100.0 (test)"\n');
+  chmodSync(path.join(demoBin, 'rustc'), 0o755);
+  const demo = (env) => {
+    const r = spawnSync('bash', [path.join(COPY, 'scripts', 'demo.sh'), 'preflight', '--mainnet'], {
+      cwd: BASE,
+      input: '',
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { PATH: `${demoBin}:${BIN}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C', ...env },
+    });
+    return `${r.stdout}${r.stderr}`;
+  };
+  const legacy = homeWith('home-demo-legacy', ['.gittonomi']);
+  const key = hexKey();
+  keepKeyIn(path.join(legacy.home, '.gittonomi'), key);
+  const l = demo(legacy.env);
+  assert.ok(l.includes(`a wallet key is kept in ${path.join(legacy.home, '.gittonomi', 'mainnet-wallet.key')}`), l);
+  assert.ok(!l.includes(key), 'not printed');
+  const fresh = homeWith('home-demo-new', ['.antforge']);
+  keepKeyIn(path.join(fresh.home, '.antforge'), key);
+  const f = demo(fresh.env);
+  assert.ok(f.includes(`a wallet key is kept in ${path.join(fresh.home, '.antforge', 'mainnet-wallet.key')}`), f);
+  assert.ok(!f.includes(key), 'not printed');
 });
